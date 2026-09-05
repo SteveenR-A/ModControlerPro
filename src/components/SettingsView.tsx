@@ -1,7 +1,15 @@
 import React, { useState, useEffect } from "react";
-import { Palette, Folder, FolderOpen, Save, CheckCircle2, AlertCircle } from "lucide-react";
+import {
+  Palette,
+  Folder,
+  FolderOpen,
+  Save,
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
 import { GameProfile } from "../types";
 import { api } from "../lib/api";
+import { themes } from "../lib/themes";
 
 interface SettingsViewProps {
   activeGame: GameProfile | null;
@@ -9,14 +17,6 @@ interface SettingsViewProps {
   onChangeTheme: (theme: string) => void;
   onSaveGamePath: (newPath: string) => void;
   onToast?: (type: "success" | "error" | "info", msg: string) => void;
-}
-
-interface ThemeDefinition {
-  id: string;
-  name: string;
-  badge: string;
-  dots: [string, string, string];
-  desc: string;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -41,7 +41,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setGamePath(selected);
         onSaveGamePath(selected);
         if (onToast) {
-          onToast("success", `Ruta vinculada mediante el Explorador de Windows.`);
+          onToast(
+            "success",
+            `Ruta vinculada mediante el Explorador de Windows.`,
+          );
         }
       }
     } catch (err: any) {
@@ -64,103 +67,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const themes: ThemeDefinition[] = [
-    {
-      id: "yorha",
-      name: "YoRHa (Por Defecto)",
-      badge: "Oficial NieR",
-      dots: ["#121214", "#d4b26f", "#2ecc71"],
-      desc: "Estética original de NieR: Automata. Negro mate con acentos dorados y verde esmeralda.",
-    },
-    {
-      id: "mellow",
-      name: "Mellow",
-      badge: "Underrated",
-      dots: ["#161617", "#bca0dc", "#a8c5a0"],
-      desc: "Pastel oscuro con verdes sage y lilas apagados. Calmado y diferente a todos los actuales.",
-    },
-    {
-      id: "catppuccin",
-      name: "Catppuccin Mocha",
-      badge: "Favorito Ricing",
-      dots: ["#1e1e2e", "#cba6f7", "#f5c2e7"],
-      desc: "Paleta pastel cálida con acentos mauve y flamingo sobre fondo azulado oscuro.",
-    },
-    {
-      id: "cyberpunk",
-      name: "Cyberpunk 2077",
-      badge: "Alta Energía",
-      dots: ["#0a0b0e", "#fcee0a", "#00f0ff"],
-      desc: "Alto contraste futurista con amarillo radioactivo, cian neón y negro absoluto.",
-    },
-    {
-      id: "tokyo_night",
-      name: "Tokyo Night",
-      badge: "Inspirado Tokio",
-      dots: ["#1a1b26", "#7aa2f7", "#bb9af7"],
-      desc: "Ambiente nocturno inspirado en los carteles de neón bajo la lluvia en Tokio.",
-    },
-    {
-      id: "dracula",
-      name: "Dracula",
-      badge: "Clásico Gótico",
-      dots: ["#282a36", "#bd93f9", "#ff79c6"],
-      desc: "El legendario tema oscuro con púrpuras, rosas vibrantes y acentos verde vampiro.",
-    },
-    {
-      id: "rose_pine",
-      name: "Rosé Pine",
-      badge: "Popular Hyprland",
-      dots: ["#191724", "#eb6f92", "#f6c177"],
-      desc: "Púrpura profundo con acentos durazno, oro suave y lavanda. Elegante y minimalista.",
-    },
-    {
-      id: "gruvbox",
-      name: "Gruvbox Dark",
-      badge: "Clásico Ricing",
-      dots: ["#282828", "#fabd2f", "#fe8019"],
-      desc: "Tonos cálidos terrosos. Diseñado para descansar la vista en sesiones prolongadas.",
-    },
-    {
-      id: "everforest",
-      name: "Everforest",
-      badge: "Naturaleza",
-      dots: ["#2d353b", "#a7c080", "#dbbc7f"],
-      desc: "Verde bosque orgánico con toques cálidos. Máxima relajación visual.",
-    },
-    {
-      id: "oxocarbon",
-      name: "Oxocarbon",
-      badge: "Ideal para OLED",
-      dots: ["#161616", "#33b1ff", "#ee5396"],
-      desc: "Negro casi puro con acentos IBM blue y magenta neón. Alto contraste.",
-    },
-    {
-      id: "nord",
-      name: "Nord (Ártico)",
-      badge: "Estilo Nórdico",
-      dots: ["#2e3440", "#88c0d0", "#81a1c1"],
-      desc: "Diseño glacial con tonos azul escarcha, cian ártico y grises fríos.",
-    },
-    {
-      id: "kanagawa",
-      name: "Kanagawa",
-      badge: "Estética Japonesa",
-      dots: ["#1f1f28", "#7e9cd8", "#e46876"],
-      desc: "Inspirado en la pintura 'La Gran Ola'. Azules índigo y rojos otoñales suaves.",
-    },
-  ];
-
   return (
     <div className="h-full overflow-y-auto p-8 max-w-6xl w-full mx-auto animate-fade-in flex flex-col gap-8">
       {/* Header */}
       <div className="flex flex-col gap-1 border-b border-white/5 pb-5 shrink-0">
         <div className="flex items-center gap-2.5">
           <Palette className="w-5 h-5 text-[#d4b26f]" />
-          <h2 className="text-xl font-bold text-gray-100 tracking-wide">Configuración General</h2>
+          <h2 className="text-xl font-bold text-gray-100 tracking-wide">
+            Configuración General
+          </h2>
         </div>
         <p className="text-xs text-gray-400">
-          Personaliza la estética del sistema de mods y administra la ubicación de tus juegos en Windows.
+          Personaliza la estética del sistema de mods y administra la ubicación
+          de tus juegos en Windows.
         </p>
       </div>
 
@@ -171,7 +90,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Paleta de Colores & Tema de Interfaz
           </h3>
           <p className="text-xs text-gray-500 mt-0.5">
-            Selecciona entre las 12 paletas prémium con aplicación instantánea en toda la interfaz.
+            Selecciona entre las 12 paletas prémium con aplicación instantánea
+            en toda la interfaz.
           </p>
         </div>
 
@@ -238,7 +158,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Selecciona o cambia la carpeta raíz donde se encuentra instalado el juego seleccionado.
+              Selecciona o cambia la carpeta raíz donde se encuentra instalado
+              el juego seleccionado.
             </p>
           </div>
 
@@ -265,7 +186,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[#d4b26f] to-[#e5c380] hover:from-[#e0be7b] hover:to-[#f0ce8c] text-black text-xs font-bold transition-all shadow-md shadow-[#d4b26f]/25 active:scale-[0.99] cursor-pointer shrink-0 disabled:opacity-50"
             >
               <FolderOpen className="w-4 h-4 text-black stroke-[2.2]" />
-              <span>{isBrowsing ? "Abriendo Explorador..." : "Abrir Explorador de Windows 11"}</span>
+              <span>
+                {isBrowsing
+                  ? "Abriendo Explorador..."
+                  : "Abrir Explorador de Windows 11"}
+              </span>
             </button>
 
             {/* Path Display & Input */}
@@ -292,7 +217,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="flex items-center gap-2 text-[11px] text-gray-400">
             <span className="text-gray-500 font-mono">Tip:</span> Al pulsar{" "}
-            <strong className="text-gray-300">"Abrir Explorador de Windows 11"</strong>, puedes navegar directamente por tus carpetas y seleccionar el directorio del juego sin tener que escribir la ruta a mano.
+            <strong className="text-gray-300">
+              "Abrir Explorador de Windows 11"
+            </strong>
+            , puedes navegar directamente por tus carpetas y seleccionar el
+            directorio del juego sin tener que escribir la ruta a mano.
           </div>
         </div>
       </div>
@@ -305,13 +234,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>Almacenamiento de Datos y Biblioteca (AppData)</span>
           </h2>
           <p className="text-xs text-gray-400 mt-1">
-            Mod Controler Pro sigue el estándar oficial de Windows almacenando tus catálogos, capturas y perfiles en el directorio seguro de usuario (<code className="text-[#d4b26f] bg-black/40 px-1 py-0.5 rounded font-mono">%APPDATA%\ModControlerPro</code>).
+            Mod Controler Pro sigue el estándar oficial de Windows almacenando
+            tus catálogos, capturas y perfiles en el directorio seguro de
+            usuario (
+            <code className="text-[#d4b26f] bg-black/40 px-1 py-0.5 rounded font-mono">
+              %APPDATA%\ModControlerPro
+            </code>
+            ).
           </p>
         </div>
 
         <div className="bg-[#141620]/80 border border-white/10 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
           <div className="flex flex-col gap-1">
-            <span className="text-xs font-bold text-gray-200">Carpeta de Datos de la Aplicación</span>
+            <span className="text-xs font-bold text-gray-200">
+              Carpeta de Datos de la Aplicación
+            </span>
             <span className="text-[11px] text-gray-400 font-mono select-text">
               %APPDATA%\ModControlerPro (o carpeta local en desarrollo)
             </span>
@@ -321,7 +258,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={async () => {
               try {
                 await api.openAppDataDir();
-                if (onToast) onToast("success", "Carpeta de datos abierta en el Explorador de Windows.");
+                if (onToast)
+                  onToast(
+                    "success",
+                    "Carpeta de datos abierta en el Explorador de Windows.",
+                  );
               } catch (err: any) {
                 if (onToast) onToast("error", `Error al abrir carpeta: ${err}`);
               }
