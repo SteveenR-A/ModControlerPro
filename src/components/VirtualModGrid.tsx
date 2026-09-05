@@ -34,17 +34,42 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
     setSelectedCategory("ALL");
   }, [categories]);
 
-  // Filtrado por categoría y búsqueda
-  const filteredMods = mods.filter((mod) => {
-    const matchesCategory = selectedCategory === "ALL" || mod.category === selectedCategory;
-    const matchesSearch =
-      !searchQuery.trim() ||
-      mod.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      mod.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase()));
+  // Verifica si un mod está actualmente activo en el juego
+  const checkIsActive = (mod: ModItem): boolean => {
+    const activeModName = activeSlots[mod.category];
+    return Boolean(
+      mod.is_active ||
+      activeModName === mod.name ||
+      (activeModName && activeModName.includes(mod.name))
+    );
+  };
 
-    return matchesCategory && matchesSearch;
-  });
+  // Filtrado por categoría y búsqueda, con priorización de activos arriba y orden alfabético A-Z
+  const filteredMods = mods
+    .filter((mod) => {
+      const matchesCategory = selectedCategory === "ALL" || mod.category === selectedCategory;
+      const matchesSearch =
+        !searchQuery.trim() ||
+        mod.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        mod.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase()));
+
+      return matchesCategory && matchesSearch;
+    })
+    .sort((a, b) => {
+      const aActive = checkIsActive(a);
+      const bActive = checkIsActive(b);
+
+      // 1. Priorizar mods activos: los activos siempre se muestran primero arriba
+      if (aActive && !bActive) return -1;
+      if (!aActive && bActive) return 1;
+
+      // 2. Orden alfabético A - Z natural
+      return a.name.localeCompare(b.name, undefined, {
+        sensitivity: "base",
+        numeric: true,
+      });
+    });
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
@@ -126,11 +151,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-8">
             {filteredMods.map((mod) => {
-              const activeModName = activeSlots[mod.category];
-              const isModActive =
-                mod.is_active ||
-                activeModName === mod.name ||
-                Boolean(activeModName && activeModName.includes(mod.name));
+              const isModActive = checkIsActive(mod);
 
               return (
                 <ModCard
@@ -151,3 +172,4 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
     </div>
   );
 };
+
