@@ -1,10 +1,11 @@
 @echo off
 setlocal enabledelayedexpansion
-title Mod Controler Pro - Compilador y Empaquetador Release v1.0.0
+set "APP_VERSION=1.0.1"
+title Mod Controler Pro - Compilador y Empaquetador Release v%APP_VERSION%
 chcp 65001 >nul
 
 echo ==============================================================================
-echo   🎮 Mod Controler Pro — Compilación y Empaquetado Automático
+echo   🎮 Mod Controler Pro v%APP_VERSION% — Compilación y Empaquetado Automático
 echo ==============================================================================
 echo.
 echo [1/4] Compilando Frontend y Generando Instalador NSIS (Release)...
@@ -47,11 +48,12 @@ if exist "%DOWNLOADS_DIR%" (
 )
 
 if exist "%EXE_DIR%\mod-controler-pro.exe" (
-    copy /Y "%EXE_DIR%\mod-controler-pro.exe" ".\ModControlerPro_Portable_v1.0.0.exe" >nul
-    echo  ✓ Copiado ejecutable portable en la raíz: .\ModControlerPro_Portable_v1.0.0.exe
+    set "PORTABLE_NAME=ModControlerPro_Portable_v%APP_VERSION%.exe"
+    copy /Y "%EXE_DIR%\mod-controler-pro.exe" ".\!PORTABLE_NAME!" >nul
+    echo  ✓ Copiado ejecutable portable en la raíz: .\!PORTABLE_NAME!
     if exist "%DOWNLOADS_DIR%" (
-        copy /Y "%EXE_DIR%\mod-controler-pro.exe" "%DOWNLOADS_DIR%\ModControlerPro_Portable_v1.0.0.exe" >nul
-        echo  ✓ Copiado ejecutable portable en Descargas: %DOWNLOADS_DIR%\ModControlerPro_Portable_v1.0.0.exe
+        copy /Y "%EXE_DIR%\mod-controler-pro.exe" "%DOWNLOADS_DIR%\!PORTABLE_NAME!" >nul
+        echo  ✓ Copiado ejecutable portable en Descargas: %DOWNLOADS_DIR%\!PORTABLE_NAME!
     )
 )
 
@@ -74,8 +76,9 @@ echo     - Raíz del proyecto: .\%SETUP_NAME%
 echo     - Carpeta Descargas: %DOWNLOADS_DIR%\%SETUP_NAME%
 echo.
 echo  🚀 Ejecutable Portable:
-echo     - Raíz del proyecto: .\ModControlerPro_Portable_v1.0.0.exe
-echo     - Carpeta Descargas: %DOWNLOADS_DIR%\ModControlerPro_Portable_v1.0.0.exe
+echo     - Raíz del proyecto: .\ModControlerPro_Portable_v%APP_VERSION%.exe
+echo     - Carpeta Descargas: %DOWNLOADS_DIR%\ModControlerPro_Portable_v%APP_VERSION%.exe
 echo ==============================================================================
 echo.
 pause
+

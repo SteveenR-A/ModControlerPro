@@ -2264,7 +2264,7 @@ dependencies = [
 
 [[package]]
 name = "mod-controler-pro"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "md-5",
  "notify",
