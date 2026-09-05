@@ -1,0 +1,318 @@
+import { useEffect, useState, useCallback, useMemo } from "react";
+import { GameProfile, GameCatalog, GameStateResponse, ModItem, UntrackedModGroup } from "../types";
+import { api } from "../lib/api";
+import { ToastMessage } from "../components/Toast";
+
+export function useAppLogic() {
+  const [games, setGames] = useState<GameProfile[]>([]);
+  const [activeGame, setActiveGame] = useState<GameProfile | null>(null);
+  const [catalog, setCatalog] = useState<GameCatalog>({ categories: {} });
+  const [gameState, setGameState] = useState<GameStateResponse | null>(null);
+  const [currentTab, setCurrentTab] = useState<string>("library");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [theme, setTheme] = useState<string>("yorha");
+  const [untrackedGroups, setUntrackedGroups] = useState<UntrackedModGroup[]>([]);
+  const [isAdopting, setIsAdopting] = useState<boolean>(false);
+
+  // Modals
+  const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
+  const [importInitialPath, setImportInitialPath] = useState<string>("");
+  const [isGameSelectorOpen, setIsGameSelectorOpen] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const addToast = useCallback((type: "success" | "error" | "info", text: string) => {
+    const id = Date.now().toString() + Math.random().toString();
+    setToasts((prev) => [...prev, { id, type, text }]);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Cargar juegos disponibles
+  const loadGames = useCallback(async () => {
+    try {
+      const list = await api.getGames();
+      setGames(list);
+      if (list.length > 0) {
+        setActiveGame((prev) => prev || list[0]);
+      }
+    } catch (err: any) {
+      addToast("error", "Error cargando perfiles de juego.");
+    }
+  }, [addToast]);
+
+  // Cargar catálogo y estado del juego activo
+  const refreshGameData = useCallback(async () => {
+    if (!activeGame) return;
+    try {
+      const [catData, stateData, untracked] = await Promise.all([
+        api.getCatalog(activeGame.id),
+        api.getGameState(activeGame.id),
+        api.scanUntrackedMods(activeGame.id),
+      ]);
+      setCatalog(catData);
+      setGameState(stateData);
+      setUntrackedGroups(untracked);
+    } catch (err: any) {
+      // Manejo suave de errores
+    }
+  }, [activeGame]);
+
+  useEffect(() => {
+    loadGames();
+  }, [loadGames]);
+
+  useEffect(() => {
+    if (activeGame) {
+      refreshGameData();
+    }
+  }, [activeGame?.id, refreshGameData]);
+
+  // File watcher en tiempo real (0% CPU polling)
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    api.onGameStateChanged(() => {
+      refreshGameData();
+    }).then((unsub) => {
+      unlisten = unsub;
+    });
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [refreshGameData]);
+
+  // Manejador de tema visual
+  useEffect(() => {
+    document.body.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  // Acciones de mods con actualización optimista inmediata
+  const handleToggleActive = async (category: string, modName: string) => {
+    if (!activeGame) return;
+    const catMods = catalog.categories[category] || {};
+    const modItem = catMods[modName];
+    const isCurrentlyActive =
+      Boolean(modItem?.is_active) ||
+      gameState?.active_slots[category] === modName ||
+      Boolean(gameState?.active_slots[category]?.includes(modName)) ||
+      Boolean(gameState?.active_mods?.includes(modName));
+
+    const willBeActive = !isCurrentlyActive;
+    const isSlotBased = activeGame.categories.find((c) => c.id === category)?.slot_based ?? true;
+
+    // 1. Actualización optimista inmediata en UI (0 latencia percibida)
+    setCatalog((prev) => {
+      const nextCats = { ...prev.categories };
+      const currentMods = { ...(nextCats[category] || {}) };
+      if (isSlotBased) {
+        for (const k of Object.keys(currentMods)) {
+          currentMods[k] = {
+            ...currentMods[k],
+            is_active: willBeActive && k === modName,
+          };
+        }
+      } else if (currentMods[modName]) {
+        currentMods[modName] = {
+          ...currentMods[modName],
+          is_active: willBeActive,
+        };
+      }
+      nextCats[category] = currentMods;
+      return { ...prev, categories: nextCats };
+    });
+
+    setGameState((prev) => {
+      if (!prev) return null;
+      const nextSlots = { ...prev.active_slots };
+      if (willBeActive) {
+        nextSlots[category] = modName;
+      } else {
+        delete nextSlots[category];
+      }
+      return {
+        ...prev,
+        active_slots: nextSlots,
+        reshade_active_preset:
+          category === "ReShade"
+            ? willBeActive
+              ? modName
+              : undefined
+            : prev.reshade_active_preset,
+      };
+    });
+
+    try {
+      if (isCurrentlyActive) {
+        const res = await api.deactivateMod(activeGame.id, category, modName);
+        addToast("info", res.message);
+      } else {
+        const res = await api.activateMod(activeGame.id, category, modName);
+        addToast(res.is_vortex_link_overwritten ? "info" : "success", res.message);
+      }
+      refreshGameData();
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error al modificar mod.");
+      refreshGameData();
+    }
+  };
+
+  const handleDeleteMod = async (category: string, modName: string) => {
+    if (!activeGame) return;
+    try {
+      const success = await api.deleteMod(activeGame.id, category, modName);
+      if (success) {
+        addToast("info", `Mod '${modName}' eliminado.`);
+        refreshGameData();
+      }
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error eliminando mod.");
+    }
+  };
+
+  const handleRenameMod = async (category: string, oldName: string, newName: string) => {
+    if (!activeGame) return;
+    try {
+      const success = await api.renameMod(activeGame.id, category, oldName, newName);
+      if (success) {
+        addToast("success", `Mod renombrado a '${newName}'.`);
+        refreshGameData();
+      }
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error renombrando mod.");
+    }
+  };
+
+  const handleSafeReset = async () => {
+    if (!activeGame) return;
+    try {
+      const res = await api.safeVanillaReset(activeGame.id);
+      addToast("success", res.message);
+      refreshGameData();
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error al restaurar Vanilla.");
+    }
+  };
+
+  const handleLaunchGame = async () => {
+    if (!activeGame) return;
+    try {
+      const msg = await api.launchGame(activeGame.id);
+      addToast("success", msg);
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error al iniciar el juego.");
+    }
+  };
+
+  const handleAdoptAll = async () => {
+    if (!activeGame || untrackedGroups.length === 0) return;
+    setIsAdopting(true);
+    try {
+      const adopted = await api.adoptUntrackedMods(activeGame.id, []);
+      addToast("success", `¡Se adoptaron con éxito ${adopted.length} mod(s) externos al catálogo!`);
+      refreshGameData();
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error al adoptar mods externos.");
+    } finally {
+      setIsAdopting(false);
+    }
+  };
+
+  const handleAdoptSingle = async (groupId: string) => {
+    if (!activeGame) return;
+    setIsAdopting(true);
+    try {
+      await api.adoptUntrackedMods(activeGame.id, [groupId]);
+      addToast("success", "Mod externo adoptado con éxito.");
+      refreshGameData();
+    } catch (err: any) {
+      addToast("error", err?.toString() || "Error al adoptar mod externo.");
+    } finally {
+      setIsAdopting(false);
+    }
+  };
+
+  // Convertir catálogo en lista de mods filtrando estrictamente por las categorías del juego activo (excluyendo ReShade de la biblioteca de trajes/armas ya que tiene ReShade Studio dedicado)
+  const validCategories = useMemo(() => {
+    return activeGame?.categories?.filter((c) => c.id !== "ReShade") || [];
+  }, [activeGame?.id, activeGame?.categories]);
+
+  const allMods = useMemo(() => {
+    const validCategoryIds = new Set(validCategories.map((c) => c.id));
+    const list: ModItem[] = [];
+    if (catalog?.categories && validCategoryIds.size > 0) {
+      for (const [catId, catMods] of Object.entries(catalog.categories)) {
+        if (validCategoryIds.has(catId)) {
+          for (const item of Object.values(catMods)) {
+            list.push(item);
+          }
+        }
+      }
+    }
+    return list;
+  }, [catalog, validCategories]);
+
+  // Contar mods activos en juego
+  let activeModsCount = 0;
+  if (gameState?.active_mods && gameState.active_mods.length > 0) {
+    activeModsCount = gameState.active_mods.length;
+  } else if (gameState?.active_slots) {
+    for (const val of Object.values(gameState.active_slots)) {
+      if (val && !val.includes("Vanilla")) {
+        activeModsCount++;
+      }
+    }
+  }
+
+  // Presets de ReShade
+  const reshadePresets = catalog.categories["ReShade"]
+    ? Object.values(catalog.categories["ReShade"])
+    : [];
+
+  return {
+    games,
+    activeGame,
+    catalog,
+    gameState,
+    currentTab,
+    setCurrentTab,
+    searchQuery,
+    setSearchQuery,
+    theme,
+    setTheme,
+    untrackedGroups,
+    isAdopting,
+    isImportOpen,
+    setIsImportOpen,
+    importInitialPath,
+    setImportInitialPath,
+    isGameSelectorOpen,
+    setIsGameSelectorOpen,
+    isSettingsOpen,
+    setIsSettingsOpen,
+    toasts,
+    addToast,
+    dismissToast,
+    loadGames,
+    refreshGameData,
+    handleToggleActive,
+    handleDeleteMod,
+    handleRenameMod,
+    handleSafeReset,
+    handleLaunchGame,
+    handleAdoptAll,
+    handleAdoptSingle,
+    validCategories,
+    allMods,
+    activeModsCount,
+    reshadePresets,
+    setActiveGame,
+    setCatalog,
+    setGameState,
+    setUntrackedGroups
+  };
+}
