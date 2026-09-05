@@ -134,13 +134,52 @@ impl GameCatalog {
         self.categories.get_mut(category)?.get_mut(mod_name)
     }
 
+    pub fn calculate_dir_size(dir: &Path) -> u64 {
+        if !dir.exists() {
+            return 0;
+        }
+        if dir.is_file() {
+            return fs::metadata(dir).map(|m| m.len()).unwrap_or(0);
+        }
+        let mut total = 0;
+        for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
+            if entry.file_type().is_file() {
+                total += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+        total
+    }
+
     pub fn validate_and_update_orphans(&mut self) {
         for mods in self.categories.values_mut() {
             for item in mods.values_mut() {
-                let p = Path::new(&item.path);
+                let mut p = PathBuf::from(&item.path);
+
+                // Auto-healing si la ruta vieja de Python no existe pero sí está en la biblioteca
+                if !p.exists() {
+                    let candidates = [
+                        PathBuf::from("src-tauri").join("library").join("nier_automata").join(&item.category).join(&item.name),
+                        PathBuf::from("library").join("nier_automata").join(&item.category).join(&item.name),
+                        PathBuf::from("C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata").join(&item.category).join(&item.name),
+                    ];
+                    for cand in candidates {
+                        if cand.exists() {
+                            item.path = cand.to_string_lossy().to_string();
+                            p = cand;
+                            break;
+                        }
+                    }
+                }
+
                 item.is_orphaned = !p.exists();
+                if !item.is_orphaned {
+                    let calculated = Self::calculate_dir_size(&p);
+                    if calculated > 0 {
+                        item.size_bytes = calculated;
+                    }
+                }
                 if item.preview_image.is_none() {
-                    item.preview_image = Self::detect_preview_image(p);
+                    item.preview_image = Self::detect_preview_image(&p);
                 }
             }
         }

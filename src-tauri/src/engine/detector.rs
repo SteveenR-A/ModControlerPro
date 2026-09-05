@@ -188,7 +188,7 @@ impl ModDetector {
 
             // 1. Trajes de 2B: pl000d, pl0000, pl001d, pl0010
             if l.starts_with("pl000d.") || l.starts_with("pl0000.") || l.starts_with("pl001d.") || l.starts_with("pl0010.") {
-                *category_scores.entry("2B".to_string()).or_insert(0.0) += 10.0;
+                *category_scores.entry("2B".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
                 }
@@ -200,7 +200,7 @@ impl ModDetector {
             }
             // 2. Trajes de A2: pl0100, pl010d, pl0110, pl011d
             else if l.starts_with("pl010d.") || l.starts_with("pl0100.") || l.starts_with("pl011d.") || l.starts_with("pl0110.") {
-                *category_scores.entry("A2".to_string()).or_insert(0.0) += 10.0;
+                *category_scores.entry("A2".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
                 }
@@ -212,7 +212,7 @@ impl ModDetector {
             }
             // 3. Trajes de 9S: pl0200, pl020d, pl0210, pl021d
             else if l.starts_with("pl020d.") || l.starts_with("pl0200.") || l.starts_with("pl021d.") || l.starts_with("pl0210.") {
-                *category_scores.entry("9S".to_string()).or_insert(0.0) += 10.0;
+                *category_scores.entry("9S".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
                 }
@@ -224,7 +224,7 @@ impl ModDetector {
             }
             // 4. Otros modelos pl generales -> 2B por defecto
             else if l.starts_with("pl") && (l.ends_with(".dat") || l.ends_with(".dtt")) {
-                *category_scores.entry("2B".to_string()).or_insert(0.0) += 5.0;
+                *category_scores.entry("2B".to_string()).or_insert(0.0) += 30.0;
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: format!("data/pl/{}", filename),
@@ -233,7 +233,7 @@ impl ModDetector {
             }
             // 5. Armas (wp*.dat, wp*.dtt)
             else if l.starts_with("wp") && (l.ends_with(".dat") || l.ends_with(".dtt")) {
-                *category_scores.entry("Weapon".to_string()).or_insert(0.0) += 8.0;
+                *category_scores.entry("Weapon".to_string()).or_insert(0.0) += 40.0;
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: format!("data/wp/{}", filename),
@@ -246,6 +246,14 @@ impl ModDetector {
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: format!("SK_Res/inject/textures/NieRAutomata.exe/{}/{}", clean_name, filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // 7. Imágenes de vista previa empaquetadas en el zip (preview.png, cover.jpg, etc.)
+            else if l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".webp") || l.ends_with(".bmp") {
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: filename.clone(),
                     file_name: filename.clone(),
                 });
             }

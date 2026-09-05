@@ -1,23 +1,5 @@
 {
   "categories": {
-    "Weapon": {
-      "Sword (wp0260) - Akeha": {
-        "name": "Sword (wp0260) - Akeha",
-        "category": "Weapon",
-        "files": [
-          "wp0260.dat",
-          "wp0260.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\Sword (wp0260)-552-1-0-1700339186.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\Weapon\\Sword (wp0260) - Akeha",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": null
-      }
-    },
     "A2": {
       "Akeha for A2": {
         "name": "Akeha for A2",
@@ -33,7 +15,7 @@
         "size_bytes": 0,
         "is_adopted": false,
         "quarantine_path": null,
-        "preview_image": null
+        "preview_image": "C:\\Documentos\\ModControler\\library\\A2\\Akeha for A2\\preview.png"
       },
       "A2 Vanilla (Dirty)": {
         "name": "A2 Vanilla (Dirty)",
@@ -58,76 +40,25 @@
         "preview_image": null
       }
     },
-    "ReShade": {
-      "NieR Fantasy ReShade": {
-        "name": "NieR Fantasy ReShade",
-        "category": "ReShade",
+    "Weapon": {
+      "Sword (wp0260) - Akeha": {
+        "name": "Sword (wp0260) - Akeha",
+        "category": "Weapon",
         "files": [
-          "NieR Fantasy ReShade.ini",
-          "ReShade.ini",
-          "reshade-shaders\\Shaders\\AmbientLight.fx",
-          "reshade-shaders\\Shaders\\CAS.fx",
-          "reshade-shaders\\Shaders\\Curves.fx",
-          "reshade-shaders\\Shaders\\Deband.fx",
-          "reshade-shaders\\Shaders\\DOF.fx",
-          "reshade-shaders\\Shaders\\DPX.fx",
-          "reshade-shaders\\Shaders\\FilmicPass.fx",
-          "reshade-shaders\\Shaders\\FishEyeCA.fx",
-          "reshade-shaders\\Shaders\\FXAA.fx",
-          "reshade-shaders\\Shaders\\FXAA.fxh",
-          "reshade-shaders\\Shaders\\HSLShift.fx",
-          "reshade-shaders\\Shaders\\Levels.fx",
-          "reshade-shaders\\Shaders\\LiftGammaGain.fx",
-          "reshade-shaders\\Shaders\\LUT.fx",
-          "reshade-shaders\\Shaders\\MXAO.fx",
-          "reshade-shaders\\Shaders\\ReShade.fxh",
-          "reshade-shaders\\Shaders\\ReShadeUI.fxh",
-          "reshade-shaders\\Textures\\AreaTex.dds",
-          "reshade-shaders\\Textures\\SearchTex.dds"
+          "wp0260.dat",
+          "wp0260.dtt"
         ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\NieR Fantasy ReShade-20-v1-0-1569044446.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\ReShade\\NieR Fantasy ReShade",
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\Sword (wp0260)-552-1-0-1700339186.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\Weapon\\Sword (wp0260) - Akeha",
         "is_active": false,
         "is_orphaned": false,
-        "size_bytes": 4096,
+        "size_bytes": 0,
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": null
       }
     },
     "2B": {
-      "2Bayonetta with Glasses": {
-        "name": "2Bayonetta with Glasses",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2Bayonetta with Glasses-719-1-0-1757290038.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses\\preview.png"
-      },
-      "2B curvy nude body": {
-        "name": "2B curvy nude body",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:/Users/herna/Downloads/2B curvy nude body-192-0-2-1645229165.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body\\preview.png"
-      },
       "Akeha for 2B (pl000d)": {
         "name": "Akeha for 2B (pl000d)",
         "category": "2B",
@@ -143,38 +74,6 @@
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata\\2B\\Akeha for 2B (pl000d)\\preview.webp"
-      },
-      "2B Black Pearl (pl000d)": {
-        "name": "2B Black Pearl (pl000d)",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:/Users/herna/Downloads/2B Black Pearl (pl000d)-735-1-1-1755023257.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)\\preview.png"
-      },
-      "2B-A2 in Keyhole Suit (Stellar Blade)": {
-        "name": "2B-A2 in Keyhole Suit (Stellar Blade)",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2B Keyhole Suit (pl000d)-734-1-0-1752530442.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B-A2 in Keyhole Suit (Stellar Blade)",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B-A2 in Keyhole Suit (Stellar Blade)\\preview.png"
       },
       "2B Shinobi Outfit r1.2": {
         "name": "2B Shinobi Outfit r1.2",
@@ -226,6 +125,38 @@
         "quarantine_path": null,
         "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\PGR Lucia Replace2B\\preview.png"
       },
+      "2B-A2 in Keyhole Suit (Stellar Blade)": {
+        "name": "2B-A2 in Keyhole Suit (Stellar Blade)",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2B Keyhole Suit (pl000d)-734-1-0-1752530442.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B-A2 in Keyhole Suit (Stellar Blade)",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B-A2 in Keyhole Suit (Stellar Blade)\\preview.png"
+      },
+      "2B Black Pearl (pl000d)": {
+        "name": "2B Black Pearl (pl000d)",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:/Users/herna/Downloads/2B Black Pearl (pl000d)-735-1-1-1755023257.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)\\preview.png"
+      },
       "EVE from Stellar Blade": {
         "name": "EVE from Stellar Blade",
         "category": "2B",
@@ -242,6 +173,22 @@
         "quarantine_path": null,
         "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\EVE from Stellar Blade\\preview.png"
       },
+      "2B curvy nude body": {
+        "name": "2B curvy nude body",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:/Users/herna/Downloads/2B curvy nude body-192-0-2-1645229165.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body\\preview.png"
+      },
       "2B in Neurolink Suit (Stellar Blade)": {
         "name": "2B in Neurolink Suit (Stellar Blade)",
         "category": "2B",
@@ -257,6 +204,22 @@
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B in Neurolink Suit (Stellar Blade)\\preview.png"
+      },
+      "2Bayonetta with Glasses": {
+        "name": "2Bayonetta with Glasses",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2Bayonetta with Glasses-719-1-0-1757290038.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses\\preview.png"
       }
     },
     "Texture": {
@@ -613,6 +576,43 @@
         "is_active": false,
         "is_orphaned": false,
         "size_bytes": 65536,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": null
+      }
+    },
+    "ReShade": {
+      "NieR Fantasy ReShade": {
+        "name": "NieR Fantasy ReShade",
+        "category": "ReShade",
+        "files": [
+          "NieR Fantasy ReShade.ini",
+          "ReShade.ini",
+          "reshade-shaders\\Shaders\\AmbientLight.fx",
+          "reshade-shaders\\Shaders\\CAS.fx",
+          "reshade-shaders\\Shaders\\Curves.fx",
+          "reshade-shaders\\Shaders\\Deband.fx",
+          "reshade-shaders\\Shaders\\DOF.fx",
+          "reshade-shaders\\Shaders\\DPX.fx",
+          "reshade-shaders\\Shaders\\FilmicPass.fx",
+          "reshade-shaders\\Shaders\\FishEyeCA.fx",
+          "reshade-shaders\\Shaders\\FXAA.fx",
+          "reshade-shaders\\Shaders\\FXAA.fxh",
+          "reshade-shaders\\Shaders\\HSLShift.fx",
+          "reshade-shaders\\Shaders\\Levels.fx",
+          "reshade-shaders\\Shaders\\LiftGammaGain.fx",
+          "reshade-shaders\\Shaders\\LUT.fx",
+          "reshade-shaders\\Shaders\\MXAO.fx",
+          "reshade-shaders\\Shaders\\ReShade.fxh",
+          "reshade-shaders\\Shaders\\ReShadeUI.fxh",
+          "reshade-shaders\\Textures\\AreaTex.dds",
+          "reshade-shaders\\Textures\\SearchTex.dds"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\NieR Fantasy ReShade-20-v1-0-1569044446.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\ReShade\\NieR Fantasy ReShade",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 4096,
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": null
