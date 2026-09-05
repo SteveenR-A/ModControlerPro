@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import { Share2, Download, Check, RefreshCw, Sparkles, FolderOpen } from "lucide-react";
 import { GameProfile, VortexDownloadItem } from "../types";
 import { api } from "../lib/api";
@@ -60,13 +60,15 @@ export const VortexBridgeTab: React.FC<VortexBridgeTabProps> = ({
     loadDownloads();
   }, [activeGame?.id]);
 
-  const filteredItems = items.filter((item) => {
+  const filteredItems = useMemo(() => items.filter((item) => {
     if (filter === "AESTHETIC") return !item.is_system_mod;
     if (filter === "SYSTEM") return item.is_system_mod;
     return true;
-  });
+  }), [items, filter]);
 
-  const aestheticCount = items.filter((i) => !i.is_system_mod && !i.is_imported).length;
+  const aestheticCount = useMemo(() => items.filter((i) => !i.is_system_mod && !i.is_imported).length, [items]);
+  const totalAestheticCount = useMemo(() => items.filter((i) => !i.is_system_mod).length, [items]);
+  const systemCount = useMemo(() => items.filter((i) => i.is_system_mod).length, [items]);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
@@ -136,7 +138,7 @@ export const VortexBridgeTab: React.FC<VortexBridgeTabProps> = ({
         >
           <span>Estéticos (Trajes / Armas)</span>
           <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-200 font-mono">
-            {items.filter((i) => !i.is_system_mod).length}
+            {totalAestheticCount}
           </span>
         </button>
         <button
@@ -147,7 +149,7 @@ export const VortexBridgeTab: React.FC<VortexBridgeTabProps> = ({
               : "bg-white/[0.03] text-gray-400 hover:text-gray-200"
           }`}
         >
-          Motor / Vortex ({items.filter((i) => i.is_system_mod).length})
+          Motor / Vortex ({systemCount})
         </button>
       </div>
 
