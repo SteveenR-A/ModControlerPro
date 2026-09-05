@@ -1,0 +1,113 @@
+use std::path::PathBuf;
+use tauri_app_lib::engine::detector::ModDetector;
+use tauri_app_lib::engine::profiles::get_default_profiles;
+
+#[test]
+fn test_clean_mod_name_nexus_download_tokens() {
+    let raw = "2B in Neurolink Suit (Stellar Blade) 815 1 2026-08-15T17-36Z uhO0pkP6n";
+    let clean = ModDetector::clean_mod_name(raw);
+    assert_eq!(clean, "2B in Neurolink Suit (Stellar Blade)");
+}
+
+#[test]
+fn test_clean_mod_name_nexus_id_and_timestamp() {
+    let raw = "2Bayonetta with Glasses-719-1-0-1757290038";
+    let clean = ModDetector::clean_mod_name(raw);
+    assert_eq!(clean, "2Bayonetta with Glasses");
+}
+
+#[test]
+fn test_clean_mod_name_underscores_and_parentheses() {
+    let raw = "A2_Vanilla(Dirty)_2024-05-12_abcdef12345678";
+    let clean = ModDetector::clean_mod_name(raw);
+    assert_eq!(clean, "A2 Vanilla (Dirty)");
+}
+
+#[test]
+fn test_detect_nier_flat_2b_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    // Estructura plana típica que rompe Vortex
+    let entries = vec![
+        "pl000d.dat".to_string(),
+        "pl000d.dtt".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "PGR Lucia Replace2B 815 1 2026-08-15T17-36Z kADvbZGdV.rar");
+
+    assert_eq!(proposal.clean_name, "PGR Lucia Replace2B");
+    assert_eq!(proposal.primary_category, "2B");
+    assert!(proposal.is_flat_structure);
+    assert_eq!(proposal.file_mappings.len(), 2);
+
+    let map0 = &proposal.file_mappings[0];
+    assert_eq!(map0.file_name, "pl000d.dat");
+    assert_eq!(map0.target_relative_path, "data/pl/pl000d.dat");
+
+    let map1 = &proposal.file_mappings[1];
+    assert_eq!(map1.file_name, "pl000d.dtt");
+    assert_eq!(map1.target_relative_path, "data/pl/pl000d.dtt");
+}
+
+#[test]
+fn test_detect_nier_nested_a2_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "NieRAutomata/data/pl/pl010d.dat".to_string(),
+        "NieRAutomata/data/pl/pl010d.dtt".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "Akeha for A2-500-1-0.zip");
+    assert_eq!(proposal.clean_name, "Akeha for A2");
+    assert_eq!(proposal.primary_category, "A2");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "data/pl/pl010d.dat");
+}
+
+#[test]
+fn test_detect_nier_reshade_preset() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "NieR Fantasy ReShade.ini".to_string(),
+        "reshade-shaders/Shaders/LUT.fx".to_string(),
+        "reshade-shaders/Textures/lut.png".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "NieR Fantasy ReShade.zip");
+    assert_eq!(proposal.primary_category, "ReShade");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "NieR Fantasy ReShade.ini");
+    assert_eq!(proposal.file_mappings[1].target_relative_path, "reshade-shaders/Shaders/LUT.fx");
+}
+
+#[test]
+fn test_detect_nier_weapon_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "wp0260.dat".to_string(),
+        "wp0260.dtt".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "Sword (wp0260) - Akeha.zip");
+    assert_eq!(proposal.primary_category, "Weapon");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "data/wp/wp0260.dat");
+}
+
+#[test]
+fn test_detect_silksong_dll_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let silksong = profiles.iter().find(|p| p.id == "silksong").unwrap();
+
+    let entries = vec![
+        "CustomKnight.dll".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, silksong, "CustomKnight-1.2.zip");
+    assert_eq!(proposal.primary_category, "Mods");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "Mods/CustomKnight.dll");
+}

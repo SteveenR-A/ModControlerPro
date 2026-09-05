@@ -1,0 +1,180 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameCategory {
+    pub id: String,
+    pub label: String,
+    pub target_dir: String,
+    pub file_patterns: Vec<String>,
+    pub primary_file: String,
+    pub slot_based: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameProfile {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub banner_color: String,
+    pub steam_app_id: Option<u32>,
+    pub process_names: Vec<String>,
+    pub game_path: String,
+    pub direct_executable: Option<String>,
+    pub vortex_downloads: Option<String>,
+    pub library_path: String,
+    pub categories: Vec<GameCategory>,
+    pub safe_reset_targets: Vec<String>,
+    pub supports_reshade: bool,
+    pub supports_vortex_bridge: bool,
+    #[serde(default)]
+    pub is_installed: bool,
+}
+
+impl GameProfile {
+    pub fn get_active_game_dir(&self) -> PathBuf {
+        PathBuf::from(&self.game_path)
+    }
+
+    pub fn get_library_dir(&self) -> PathBuf {
+        PathBuf::from(&self.library_path)
+    }
+
+    pub fn update_installed_status(&mut self) {
+        self.is_installed = PathBuf::from(&self.game_path).exists();
+    }
+}
+
+pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
+    let profiles_file = base_data_dir.join("profiles.json");
+    let mut profiles = if profiles_file.exists() {
+        if let Ok(data) = std::fs::read_to_string(&profiles_file) {
+            serde_json::from_str::<Vec<GameProfile>>(&data).unwrap_or_else(|_| get_default_profiles(base_data_dir))
+        } else {
+            get_default_profiles(base_data_dir)
+        }
+    } else {
+        get_default_profiles(base_data_dir)
+    };
+
+    for p in &mut profiles {
+        p.update_installed_status();
+    }
+    profiles
+}
+
+pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(), std::io::Error> {
+    let profiles_file = base_data_dir.join("profiles.json");
+    if let Some(parent) = profiles_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(profiles)?;
+    std::fs::write(profiles_file, json)?;
+    Ok(())
+}
+
+pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| "C:\\Users\\herna\\AppData\\Roaming".to_string());
+    let default_vortex_nier = format!("{}\\Vortex\\downloads\\nierautomata", appdata);
+
+    vec![
+        GameProfile {
+            id: "nier_automata".to_string(),
+            name: "NieR: Automata".to_string(),
+            icon: "Sword".to_string(),
+            banner_color: "#d4b26f".to_string(),
+            steam_app_id: Some(524220),
+            process_names: vec!["NieRAutomata.exe".to_string()],
+            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata".to_string(),
+            direct_executable: None,
+            vortex_downloads: Some(default_vortex_nier),
+            library_path: base_data_dir.join("library").join("nier_automata").to_string_lossy().to_string(),
+            categories: vec![
+                GameCategory {
+                    id: "2B".to_string(),
+                    label: "2B Outfits".to_string(),
+                    target_dir: "data/pl".to_string(),
+                    file_patterns: vec!["pl000d.*".to_string(), "pl0000.*".to_string(), "pl001d.*".to_string(), "pl0010.*".to_string()],
+                    primary_file: "pl000d.dtt".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "A2".to_string(),
+                    label: "A2 Outfits".to_string(),
+                    target_dir: "data/pl".to_string(),
+                    file_patterns: vec!["pl010d.*".to_string(), "pl0100.*".to_string(), "pl011d.*".to_string(), "pl0110.*".to_string()],
+                    primary_file: "pl010d.dtt".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "9S".to_string(),
+                    label: "9S Outfits".to_string(),
+                    target_dir: "data/pl".to_string(),
+                    file_patterns: vec!["pl020d.*".to_string(), "pl0200.*".to_string(), "pl021d.*".to_string(), "pl0210.*".to_string()],
+                    primary_file: "pl020d.dtt".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "Weapon".to_string(),
+                    label: "Armas".to_string(),
+                    target_dir: "data/wp".to_string(),
+                    file_patterns: vec!["wp*.*".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "ReShade".to_string(),
+                    label: "ReShade Presets".to_string(),
+                    target_dir: "".to_string(),
+                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string()],
+                    primary_file: "ReShade.ini".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "Texture".to_string(),
+                    label: "HD Texturas (Special K)".to_string(),
+                    target_dir: "SK_Res/inject/textures/NieRAutomata.exe".to_string(),
+                    file_patterns: vec!["*.dds".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+            ],
+            safe_reset_targets: vec![
+                "data/pl/pl0*.*".to_string(),
+                "data/wp/wp*.*".to_string(),
+            ],
+            supports_reshade: true,
+            supports_vortex_bridge: true,
+            is_installed: false,
+        },
+        GameProfile {
+            id: "silksong".to_string(),
+            name: "Hollow Knight: Silksong".to_string(),
+            icon: "Bug".to_string(),
+            banner_color: "#e74c3c".to_string(),
+            steam_app_id: Some(1030300),
+            process_names: vec!["Silksong.exe".to_string(), "Hollow Knight.exe".to_string()],
+            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight".to_string(),
+            direct_executable: None,
+            vortex_downloads: None,
+            library_path: base_data_dir.join("library").join("silksong").to_string_lossy().to_string(),
+            categories: vec![
+                GameCategory {
+                    id: "Mods".to_string(),
+                    label: "Mods Generales".to_string(),
+                    target_dir: "Mods".to_string(),
+                    file_patterns: vec!["*.dll".to_string(), "*.zip".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+            ],
+            safe_reset_targets: vec![
+                "Mods/*.*".to_string(),
+            ],
+            supports_reshade: false,
+            supports_vortex_bridge: false,
+            is_installed: false,
+        },
+    ]
+}
+

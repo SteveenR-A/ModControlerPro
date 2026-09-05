@@ -1,0 +1,420 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModItem {
+    pub name: String,
+    pub category: String,
+    pub files: Vec<String>,
+    pub source_archive: Option<String>,
+    pub path: String,
+    pub is_active: bool,
+    pub is_orphaned: bool,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub is_adopted: bool,
+    #[serde(default)]
+    pub quarantine_path: Option<String>,
+    #[serde(default)]
+    pub preview_image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GameCatalog {
+    pub categories: HashMap<String, HashMap<String, ModItem>>,
+}
+
+impl GameCatalog {
+    pub fn load_or_create(catalog_path: &Path) -> Self {
+        if catalog_path.exists() {
+            if let Ok(content) = fs::read_to_string(catalog_path) {
+                if let Ok(mut cat) = serde_json::from_str::<GameCatalog>(&content) {
+                    for mods in cat.categories.values_mut() {
+                        for item in mods.values_mut() {
+                            if item.preview_image.is_none() {
+                                item.preview_image = Self::detect_preview_image(Path::new(&item.path));
+                            }
+                        }
+                    }
+                    return cat;
+                }
+                // Si viene del formato plano del catálogo de Python: { "2B": { ... }, "A2": { ... } }
+                if let Ok(raw_map) = serde_json::from_str::<HashMap<String, HashMap<String, serde_json::Value>>>(&content) {
+                    let mut converted = GameCatalog::default();
+                    for (cat_name, mods) in raw_map {
+                        let mut cat_mods = HashMap::new();
+                        for (mod_name, val) in mods {
+                            let files: Vec<String> = val.get("files")
+                                .and_then(|f| f.as_array())
+                                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                                .unwrap_or_default();
+                            let path = val.get("path").and_then(|p| p.as_str()).unwrap_or("").to_string();
+                            let source = val.get("source_archive").and_then(|s| s.as_str()).map(String::from);
+                            let is_adopted = val.get("is_adopted").and_then(|b| b.as_bool()).unwrap_or(false);
+                            let quarantine = val.get("quarantine_path").and_then(|s| s.as_str()).map(String::from);
+
+                            let p_buf = PathBuf::from(&path);
+                            let is_orphaned = !p_buf.exists() && quarantine.as_ref().map(|q| !Path::new(q).exists()).unwrap_or(true);
+                            let size_bytes = if p_buf.exists() {
+                                fs::metadata(&p_buf).map(|m| m.len()).unwrap_or(0)
+                            } else {
+                                0
+                            };
+                            let preview_image = Self::detect_preview_image(&p_buf);
+
+                            cat_mods.insert(mod_name.clone(), ModItem {
+                                name: mod_name,
+                                category: cat_name.clone(),
+                                files,
+                                source_archive: source,
+                                path,
+                                is_active: false,
+                                is_orphaned,
+                                size_bytes,
+                                is_adopted,
+                                quarantine_path: quarantine,
+                                preview_image,
+                            });
+                        }
+                        converted.categories.insert(cat_name, cat_mods);
+                    }
+                    return converted;
+                }
+            }
+        }
+        Self::default()
+    }
+
+    pub fn detect_preview_image(mod_dir: &Path) -> Option<String> {
+        if !mod_dir.exists() || !mod_dir.is_dir() {
+            return None;
+        }
+        if let Ok(entries) = fs::read_dir(mod_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "bmp" {
+                        return Some(p.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn save(&self, catalog_path: &Path) -> Result<(), std::io::Error> {
+        if let Some(parent) = catalog_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        fs::write(catalog_path, json)?;
+        Ok(())
+    }
+
+    pub fn add_or_update(&mut self, item: ModItem) {
+        self.categories
+            .entry(item.category.clone())
+            .or_default()
+            .insert(item.name.clone(), item);
+    }
+
+    pub fn remove_mod(&mut self, category: &str, mod_name: &str) -> Option<ModItem> {
+        if let Some(mods) = self.categories.get_mut(category) {
+            let removed = mods.remove(mod_name);
+            removed
+        } else {
+            None
+        }
+    }
+
+    pub fn get_mod_mut(&mut self, category: &str, mod_name: &str) -> Option<&mut ModItem> {
+        self.categories.get_mut(category)?.get_mut(mod_name)
+    }
+
+    pub fn validate_and_update_orphans(&mut self) {
+        for mods in self.categories.values_mut() {
+            for item in mods.values_mut() {
+                let p = Path::new(&item.path);
+                item.is_orphaned = !p.exists();
+                if item.preview_image.is_none() {
+                    item.preview_image = Self::detect_preview_image(p);
+                }
+            }
+        }
+    }
+
+    pub fn reconcile_active_state(
+        &mut self,
+        profile: &super::profiles::GameProfile,
+        hash_cache: &super::hash_cache::HashCache,
+    ) {
+        let game_dir = profile.get_active_game_dir();
+        if !game_dir.exists() {
+            for mods in self.categories.values_mut() {
+                for item in mods.values_mut() {
+                    item.is_active = false;
+                }
+            }
+            return;
+        }
+
+        if profile.id == "nier_automata" {
+            let data_pl = game_dir.join("data").join("pl");
+            let data_wp = game_dir.join("data").join("wp");
+            let sk_textures = game_dir
+                .join("SK_Res")
+                .join("inject")
+                .join("textures")
+                .join("NieRAutomata.exe");
+            let reshade_ini = game_dir.join("ReShade.ini");
+
+            // 1. Slot 2B
+            Self::reconcile_nier_slot(
+                &mut self.categories,
+                "2B",
+                &data_pl,
+                &["pl000d.dtt", "pl0000.dtt", "pl000d.dat", "pl0000.dat"],
+                hash_cache,
+            );
+
+            // 2. Slot A2
+            Self::reconcile_nier_slot(
+                &mut self.categories,
+                "A2",
+                &data_pl,
+                &["pl010d.dtt", "pl0100.dtt", "pl010d.dat", "pl0100.dat"],
+                hash_cache,
+            );
+
+            // 3. Slot 9S
+            Self::reconcile_nier_slot(
+                &mut self.categories,
+                "9S",
+                &data_pl,
+                &["pl020d.dtt", "pl0200.dtt", "pl020d.dat", "pl0200.dat"],
+                hash_cache,
+            );
+
+            // 4. Weapons
+            if let Some(wp_mods) = self.categories.get_mut("Weapon") {
+                for item in wp_mods.values_mut() {
+                    let mut all_match = false;
+                    if data_wp.exists() && !item.files.is_empty() {
+                        let mut matches = 0;
+                        let mut total = 0;
+                        for file_name in &item.files {
+                            let f_low = file_name.to_lowercase();
+                            if f_low.starts_with("wp") && (f_low.ends_with(".dat") || f_low.ends_with(".dtt")) {
+                                total += 1;
+                                let active_file = data_wp.join(file_name);
+                                let mod_file = Path::new(&item.path).join(file_name);
+                                if active_file.exists() && mod_file.exists() {
+                                    if let (Some(h1), Some(h2)) = (
+                                        hash_cache.get_hash(&active_file),
+                                        hash_cache.get_hash(&mod_file),
+                                    ) {
+                                        if h1 == h2 {
+                                            matches += 1;
+                                        }
+                                    } else {
+                                        matches += 1;
+                                    }
+                                } else if active_file.exists() {
+                                    matches += 1;
+                                }
+                            }
+                        }
+                        all_match = total > 0 && matches >= total;
+                    }
+                    item.is_active = all_match;
+                }
+            }
+
+            // Check Vortex deployment state
+            let vortex_deployment = game_dir.join("vortex.deployment.json");
+            let mut vortex_sources: Vec<String> = Vec::new();
+            if vortex_deployment.exists() {
+                if let Ok(content) = fs::read_to_string(&vortex_deployment) {
+                    if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&content) {
+                        if let Some(files) = json_val.get("files").and_then(|f| f.as_array()) {
+                            for f in files {
+                                if let Some(src) = f.get("source").and_then(|s| s.as_str()) {
+                                    vortex_sources.push(src.to_lowercase());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Textures (Special K / WAX)
+            if let Some(tex_mods) = self.categories.get_mut("Texture") {
+                for item in tex_mods.values_mut() {
+                    let mut is_active = false;
+
+                    // 1. Check if source archive is deployed by Vortex
+                    if let Some(ref src) = item.source_archive {
+                        let src_low = Path::new(src)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        if !src_low.is_empty() && vortex_sources.iter().any(|v| v.contains(&src_low) || src_low.contains(v)) {
+                            is_active = true;
+                        }
+                    }
+
+                    // 2. Check named mod folder in SK_Res
+                    if !is_active {
+                        let mod_folder = sk_textures.join(&item.name);
+                        if mod_folder.exists() && mod_folder.is_dir() {
+                            if let Ok(entries) = fs::read_dir(&mod_folder) {
+                                let count = entries
+                                    .flatten()
+                                    .filter(|e| {
+                                        e.path()
+                                            .extension()
+                                            .and_then(|s| s.to_str())
+                                            .map(|s| s.eq_ignore_ascii_case("dds"))
+                                            .unwrap_or(false)
+                                    })
+                                    .count();
+                                if count > 0 {
+                                    is_active = true;
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Deep search for sample DDS files in SK_Res directory tree
+                    if !is_active && sk_textures.exists() {
+                        if let Some(s_file) = item.files.iter().find(|f| f.to_lowercase().ends_with(".dds")) {
+                            if Self::find_file_recursive(&sk_textures, s_file, 8) {
+                                is_active = true;
+                            }
+                        }
+                    }
+                    item.is_active = is_active;
+                }
+            }
+
+            // 6. ReShade
+            if let Some(rs_mods) = self.categories.get_mut("ReShade") {
+                let mut active_preset = String::new();
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                                let path_val = trimmed.split('=').nth(1).unwrap_or("").trim();
+                                if let Some(fn_str) = Path::new(path_val).file_name().and_then(|s| s.to_str()) {
+                                    active_preset = fn_str.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                for item in rs_mods.values_mut() {
+                    item.is_active = !active_preset.is_empty()
+                        && (item.files.iter().any(|f| f.eq_ignore_ascii_case(&active_preset))
+                            || item
+                                .name
+                                .to_lowercase()
+                                .contains(&active_preset.to_lowercase().replace(".ini", "")));
+                }
+            }
+        } else {
+            // Generic profile reconciliation
+            for cat in &profile.categories {
+                if let Some(cat_mods) = self.categories.get_mut(&cat.id) {
+                    let target_dir = if cat.target_dir.is_empty() {
+                        game_dir.clone()
+                    } else {
+                        game_dir.join(&cat.target_dir)
+                    };
+                    for item in cat_mods.values_mut() {
+                        let mut active = false;
+                        if target_dir.exists() && !item.files.is_empty() {
+                            let mut matches = 0;
+                            for f in &item.files {
+                                if target_dir.join(f).exists() {
+                                    matches += 1;
+                                }
+                            }
+                            if matches == item.files.len() {
+                                active = true;
+                            }
+                        }
+                        item.is_active = active;
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconcile_nier_slot(
+        categories: &mut HashMap<String, HashMap<String, ModItem>>,
+        category: &str,
+        data_pl: &Path,
+        primary_candidates: &[&str],
+        hash_cache: &super::hash_cache::HashCache,
+    ) {
+        let mut active_path = None;
+        for cand in primary_candidates {
+            let p = data_pl.join(cand);
+            if p.exists() {
+                active_path = Some(p);
+                break;
+            }
+        }
+
+        let cat_mods = match categories.get_mut(category) {
+            Some(m) => m,
+            None => return,
+        };
+
+        let current_hash = active_path.as_ref().and_then(|p| hash_cache.get_hash(p));
+
+        for item in cat_mods.values_mut() {
+            item.is_active = false;
+            if let (Some(c_hash), Some(a_path)) = (&current_hash, &active_path) {
+                if let Some(fname) = a_path.file_name() {
+                    let mod_target = Path::new(&item.path).join(fname);
+                    if mod_target.exists() {
+                        if let Some(m_hash) = hash_cache.get_hash(&mod_target) {
+                            if &m_hash == c_hash {
+                                item.is_active = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_file_recursive(dir: &Path, filename: &str, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        if name.eq_ignore_ascii_case(filename) {
+                            return true;
+                        }
+                    }
+                } else if p.is_dir() {
+                    if Self::find_file_recursive(&p, filename, depth - 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}

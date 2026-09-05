@@ -1,0 +1,153 @@
+import React, { useState, useEffect } from "react";
+import { PackageOpen, Sparkles } from "lucide-react";
+import { GameCategory, ModItem } from "../types";
+import { ModCard } from "./ModCard";
+
+interface VirtualModGridProps {
+  gameId: string;
+  categories: GameCategory[];
+  mods: ModItem[];
+  activeSlots: Record<string, string>;
+  searchQuery: string;
+  onToggleActive: (category: string, modName: string) => void;
+  onDelete: (category: string, modName: string) => void;
+  onRename: (category: string, oldName: string, newName: string) => void;
+  onOpenImport: () => void;
+  onModUpdated?: () => void;
+}
+
+export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
+  gameId,
+  categories,
+  mods,
+  activeSlots,
+  searchQuery,
+  onToggleActive,
+  onDelete,
+  onRename,
+  onOpenImport,
+  onModUpdated,
+}) => {
+  const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
+
+  useEffect(() => {
+    setSelectedCategory("ALL");
+  }, [categories]);
+
+  // Filtrado por categoría y búsqueda
+  const filteredMods = mods.filter((mod) => {
+    const matchesCategory = selectedCategory === "ALL" || mod.category === selectedCategory;
+    const matchesSearch =
+      !searchQuery.trim() ||
+      mod.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      mod.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase()));
+
+    return matchesCategory && matchesSearch;
+  });
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
+      {/* Category Pills Bar */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-4 mb-2 shrink-0 select-none">
+        <button
+          onClick={() => setSelectedCategory("ALL")}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+            selectedCategory === "ALL"
+              ? "bg-[#d4b26f] text-black shadow-md shadow-[#d4b26f]/20 font-bold"
+              : "bg-white/[0.04] text-gray-400 hover:text-gray-200 hover:bg-white/[0.08]"
+          }`}
+        >
+          Todos ({mods.length})
+        </button>
+
+        {categories.map((cat) => {
+          const count = mods.filter((m) => m.category === cat.id).length;
+          const isSelected = selectedCategory === cat.id;
+          const activeModInCat = activeSlots[cat.id];
+          const hasActive =
+            mods.some(
+              (m) =>
+                m.category === cat.id &&
+                (m.is_active || (activeModInCat && activeModInCat.includes(m.name)))
+            ) ||
+            (activeModInCat &&
+              activeModInCat !== "Vanilla (Original del Juego)" &&
+              !activeModInCat.includes("Vanilla"));
+
+          return (
+            <button
+              key={cat.id}
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                isSelected
+                  ? "bg-[#d4b26f] text-black shadow-md shadow-[#d4b26f]/20 font-bold"
+                  : "bg-white/[0.04] text-gray-400 hover:text-gray-200 hover:bg-white/[0.08]"
+              }`}
+            >
+              <span>{cat.label}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                  hasActive
+                    ? "bg-emerald-500/25 text-emerald-400 font-bold"
+                    : isSelected
+                    ? "bg-black/20 text-black font-mono"
+                    : "bg-white/10 text-gray-400 font-mono"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Mods Grid */}
+      <div className="flex-1 overflow-y-auto pr-1">
+        {filteredMods.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-8 text-gray-500">
+            <div className="w-16 h-16 rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-center text-gray-400 mb-4">
+              <PackageOpen className="w-8 h-8 stroke-[1.5]" />
+            </div>
+            <h3 className="text-base font-semibold text-gray-300 mb-1">No se encontraron mods</h3>
+            <p className="text-xs text-gray-500 max-w-sm mb-6">
+              {searchQuery
+                ? "No hay mods que coincidan con tu búsqueda."
+                : "No hay mods instalados en esta categoría todavía."}
+            </p>
+            <button
+              onClick={onOpenImport}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-semibold text-gray-200 transition-colors border border-white/10 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4 text-[#d4b26f]" />
+              <span>Importar un Mod Ahora</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-8">
+            {filteredMods.map((mod) => {
+              const activeModName = activeSlots[mod.category];
+              const isModActive =
+                mod.is_active ||
+                activeModName === mod.name ||
+                Boolean(activeModName && activeModName.includes(mod.name));
+
+              return (
+                <ModCard
+                  key={`${mod.category}-${mod.name}`}
+                  gameId={gameId}
+                  mod={mod}
+                  isActive={isModActive}
+                  onToggleActive={() => onToggleActive(mod.category, mod.name)}
+                  onDelete={() => onDelete(mod.category, mod.name)}
+                  onRename={(newName) => onRename(mod.category, mod.name, newName)}
+                  onModUpdated={onModUpdated}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

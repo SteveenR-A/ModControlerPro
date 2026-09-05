@@ -1,0 +1,12 @@
+pub mod adoption;
+pub mod catalog;
+pub mod detector;
+pub mod extractor;
+pub mod game_state;
+pub mod hash_cache;
+pub mod installer;
+pub mod migration;
+pub mod profiles;
+pub mod steam_detector;
+pub mod vortex;
+pub mod watcher;

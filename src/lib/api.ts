@@ -1,0 +1,184 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import {
+  GameProfile,
+  GameCatalog,
+  GameStateResponse,
+  ModProposal,
+  InstallResult,
+  VortexDownloadItem,
+  MigrationReport,
+  ModItem,
+  SteamGameDetected,
+  ReshadeBlackScreenStatus,
+  NewCustomGamePayload,
+} from "../types";
+
+export const api = {
+  getGames: async (): Promise<GameProfile[]> => {
+    return await invoke<GameProfile[]>("get_games");
+  },
+
+  getCatalog: async (gameId: string): Promise<GameCatalog> => {
+    return await invoke<GameCatalog>("get_catalog", { gameId });
+  },
+
+  getGameState: async (gameId: string): Promise<GameStateResponse> => {
+    return await invoke<GameStateResponse>("get_game_state", { gameId });
+  },
+
+  analyzeArchive: async (gameId: string, archivePath: string): Promise<ModProposal> => {
+    return await invoke<ModProposal>("analyze_archive", { gameId, archivePath });
+  },
+
+  installProposal: async (gameId: string, proposal: ModProposal): Promise<InstallResult> => {
+    return await invoke<InstallResult>("install_proposal", { gameId, proposal });
+  },
+
+  activateMod: async (gameId: string, category: string, modName: string): Promise<InstallResult> => {
+    return await invoke<InstallResult>("activate_mod", { gameId, category, modName });
+  },
+
+  deactivateCategory: async (gameId: string, category: string): Promise<InstallResult> => {
+    return await invoke<InstallResult>("deactivate_category", { gameId, category });
+  },
+
+  deactivateMod: async (
+    gameId: string,
+    category: string,
+    modName: string
+  ): Promise<InstallResult> => {
+    return await invoke<InstallResult>("deactivate_mod", { gameId, category, modName });
+  },
+
+  safeVanillaReset: async (gameId: string): Promise<InstallResult> => {
+    return await invoke<InstallResult>("safe_vanilla_reset", { gameId });
+  },
+
+  scanVortex: async (gameId: string): Promise<VortexDownloadItem[]> => {
+    return await invoke<VortexDownloadItem[]>("scan_vortex", { gameId });
+  },
+
+  batchImportVortex: async (gameId: string): Promise<InstallResult> => {
+    return await invoke<InstallResult>("batch_import_vortex", { gameId });
+  },
+
+  migratePython: async (gameId: string): Promise<MigrationReport> => {
+    return await invoke<MigrationReport>("migrate_python", { gameId });
+  },
+
+  launchGame: async (gameId: string): Promise<string> => {
+    return await invoke<string>("launch_game", { gameId });
+  },
+
+  deleteMod: async (gameId: string, category: string, modName: string): Promise<boolean> => {
+    return await invoke<boolean>("delete_mod", { gameId, category, modName });
+  },
+
+  renameMod: async (
+    gameId: string,
+    category: string,
+    oldName: string,
+    newName: string
+  ): Promise<boolean> => {
+    return await invoke<boolean>("rename_mod", { gameId, category, oldName, newName });
+  },
+
+  toggleReshadeProxy: async (gameId: string): Promise<string> => {
+    return await invoke<string>("toggle_reshade_proxy", { gameId });
+  },
+
+  saveGamePath: async (gameId: string, newPath: string): Promise<boolean> => {
+    return await invoke<boolean>("save_game_path", { gameId, newPath });
+  },
+
+  scanUntrackedMods: async (gameId: string): Promise<any[]> => {
+    return await invoke<any[]>("scan_untracked_mods", { gameId });
+  },
+
+  adoptUntrackedMods: async (gameId: string, groupIds: string[] = []): Promise<ModItem[]> => {
+    return await invoke<ModItem[]>("adopt_untracked_mods", { gameId, groupIds });
+  },
+
+  getReshadeStatus: async (gameId: string): Promise<ReshadeBlackScreenStatus> => {
+    return await invoke<ReshadeBlackScreenStatus>("get_reshade_status", { gameId });
+  },
+
+  toggleReshadeBlackScreen: async (gameId: string): Promise<ReshadeBlackScreenStatus> => {
+    return await invoke<ReshadeBlackScreenStatus>("toggle_reshade_black_screen", { gameId });
+  },
+
+  detectSteamGames: async (): Promise<SteamGameDetected[]> => {
+    return await invoke<SteamGameDetected[]>("detect_steam_games");
+  },
+
+  addCustomGame: async (payload: NewCustomGamePayload): Promise<GameProfile> => {
+    return await invoke<GameProfile>("add_custom_game", { payload });
+  },
+
+  removeGameProfile: async (gameId: string): Promise<boolean> => {
+    return await invoke<boolean>("remove_game_profile", { gameId });
+  },
+
+  pickFolder: async (defaultPath?: string): Promise<string | null> => {
+    return await invoke<string | null>("pick_folder", { defaultPath: defaultPath || null });
+  },
+
+  pickArchiveFile: async (defaultPath?: string): Promise<string | null> => {
+    return await invoke<string | null>("pick_archive_file", { defaultPath: defaultPath || null });
+  },
+
+  pickImageFile: async (defaultPath?: string): Promise<string | null> => {
+    return await invoke<string | null>("pick_image_file", { defaultPath: defaultPath || null });
+  },
+
+  setModPreviewImage: async (
+    gameId: string,
+    category: string,
+    modName: string,
+    sourceImagePath: string
+  ): Promise<ModItem> => {
+    return await invoke<ModItem>("set_mod_preview_image", {
+      gameId,
+      category,
+      modName,
+      sourceImagePath,
+    });
+  },
+
+  removeModPreviewImage: async (
+    gameId: string,
+    category: string,
+    modName: string
+  ): Promise<ModItem> => {
+    return await invoke<ModItem>("remove_mod_preview_image", {
+      gameId,
+      category,
+      modName,
+    });
+  },
+
+  getModImageDataUrl: async (filePath: string): Promise<string> => {
+    return await invoke<string>("get_mod_image_data_url", { filePath });
+  },
+
+  saveModPreviewBase64: async (
+    gameId: string,
+    category: string,
+    modName: string,
+    imageBase64: string
+  ): Promise<ModItem> => {
+    return await invoke<ModItem>("save_mod_preview_base64", {
+      gameId,
+      category,
+      modName,
+      imageBase64,
+    });
+  },
+
+  onGameStateChanged: (callback: () => void): Promise<UnlistenFn> => {
+    return listen("game-state-changed", () => {
+      callback();
+    });
+  },
+};
