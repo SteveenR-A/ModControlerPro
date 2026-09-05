@@ -32,7 +32,6 @@ regex = "1.10"
 zip = { version = "2.1", default-features = false, features = ["deflate", "time"] }
 sevenz-rust = "0.6"
 sysinfo = "0.31"
-winreg = "0.56.0"
 rfd = "0.17.2"
 
 
@@ -43,3 +42,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56.0"

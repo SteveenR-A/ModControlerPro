@@ -74,7 +74,7 @@ pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(
 }
 
 pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
-    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| "C:\\Users\\herna\\AppData\\Roaming".to_string());
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| std::env::var("USERPROFILE").map(|u| format!("{}/AppData/Roaming", u)).unwrap_or_else(|_| "".to_string()));
     let default_vortex_nier = format!("{}\\Vortex\\downloads\\nierautomata", appdata);
 
     vec![

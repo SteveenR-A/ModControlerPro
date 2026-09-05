@@ -3,17 +3,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::error::AppError;
 use super::detector::FileMapping;
+use crate::error::AppError;
 
 pub struct Extractor;
 
 impl Extractor {
     pub fn find_7z_binary() -> Option<PathBuf> {
         // 1. Scoop shim
-        let scoop_7z = dirs_fallback().join("scoop/shims/7z.exe");
-        if scoop_7z.exists() {
-            return Some(scoop_7z);
+        if let Some(base_dir) = dirs_fallback() {
+            let scoop_7z = base_dir.join("scoop/shims/7z.exe");
+            if scoop_7z.exists() {
+                return Some(scoop_7z);
+            }
         }
         // 2. Program Files
         let pf_7z = PathBuf::from("C:\\Program Files\\7-Zip\\7z.exe");
@@ -59,10 +61,15 @@ impl Extractor {
 
         if ext == "7z" {
             let mut entries = Vec::new();
-            sevenz_rust::decompress_file_with_extract_fn(archive_path, "", |entry, _reader, _dest| {
-                entries.push(entry.name().to_string());
-                Ok(true)
-            }).map_err(|e| AppError::Archive(format!("Error leyendo 7z: {}", e)))?;
+            sevenz_rust::decompress_file_with_extract_fn(
+                archive_path,
+                "",
+                |entry, _reader, _dest| {
+                    entries.push(entry.name().to_string());
+                    Ok(true)
+                },
+            )
+            .map_err(|e| AppError::Archive(format!("Error leyendo 7z: {}", e)))?;
             return Ok(entries);
         }
 
@@ -117,7 +124,9 @@ impl Extractor {
                 for i in 0..archive.len() {
                     let mut entry = archive.by_index(i)?;
                     let norm_entry = entry.name().replace('\\', "/");
-                    if norm_entry == mapping.internal_path || norm_entry.ends_with(&mapping.file_name) {
+                    if norm_entry == mapping.internal_path
+                        || norm_entry.ends_with(&mapping.file_name)
+                    {
                         let outpath = dest_dir.join(&mapping.file_name);
                         if let Some(p) = outpath.parent() {
                             fs::create_dir_all(p)?;
@@ -134,25 +143,31 @@ impl Extractor {
 
         // Para 7z o RAR usamos 7z o sevenz-rust
         if ext == "7z" {
-            let res = sevenz_rust::decompress_file_with_extract_fn(archive_path, dest_dir, |entry, reader, dest| {
-                let entry_name = entry.name().replace('\\', "/");
-                for mapping in mappings {
-                    if entry_name == mapping.internal_path || entry_name.ends_with(&mapping.file_name) {
-                        let outpath = dest.join(&mapping.file_name);
-                        if let Some(p) = outpath.parent() {
-                            let _ = fs::create_dir_all(p);
-                        }
-                        if let Ok(mut out) = File::create(&outpath) {
-                            let mut buf = Vec::new();
-                            if reader.read_to_end(&mut buf).is_ok() {
-                                let _ = out.write_all(&buf);
+            let res = sevenz_rust::decompress_file_with_extract_fn(
+                archive_path,
+                dest_dir,
+                |entry, reader, dest| {
+                    let entry_name = entry.name().replace('\\', "/");
+                    for mapping in mappings {
+                        if entry_name == mapping.internal_path
+                            || entry_name.ends_with(&mapping.file_name)
+                        {
+                            let outpath = dest.join(&mapping.file_name);
+                            if let Some(p) = outpath.parent() {
+                                let _ = fs::create_dir_all(p);
                             }
+                            if let Ok(mut out) = File::create(&outpath) {
+                                let mut buf = Vec::new();
+                                if reader.read_to_end(&mut buf).is_ok() {
+                                    let _ = out.write_all(&buf);
+                                }
+                            }
+                            break;
                         }
-                        break;
                     }
-                }
-                Ok(true)
-            });
+                    Ok(true)
+                },
+            );
             if res.is_ok() {
                 for m in mappings {
                     let p = dest_dir.join(&m.file_name);
@@ -196,10 +211,12 @@ impl Extractor {
     }
 }
 
-fn dirs_fallback() -> PathBuf {
+fn dirs_fallback() -> Option<PathBuf> {
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        PathBuf::from(profile)
+        Some(PathBuf::from(profile))
+    } else if let Ok(home) = std::env::var("HOME") {
+        Some(PathBuf::from(home))
     } else {
-        PathBuf::from("C:\\Users\\herna")
+        None
     }
 }
