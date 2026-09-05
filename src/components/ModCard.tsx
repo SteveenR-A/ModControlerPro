@@ -96,6 +96,8 @@ export const ModCard: React.FC<ModCardProps> = ({
       const selectedFile = await api.pickImageFile();
       if (selectedFile) {
         await api.setModPreviewImage(gameId, mod.category, mod.name, selectedFile);
+        const url = await api.getModImageDataUrl(selectedFile);
+        if (url) setImageDataUrl(url);
         if (onModUpdated) onModUpdated();
       }
     } catch (err) {
@@ -115,6 +117,7 @@ export const ModCard: React.FC<ModCardProps> = ({
           const reader = new FileReader();
           reader.onload = async () => {
             const base64 = reader.result as string;
+            setImageDataUrl(base64);
             await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
             if (onModUpdated) onModUpdated();
           };
@@ -140,6 +143,7 @@ export const ModCard: React.FC<ModCardProps> = ({
           const reader = new FileReader();
           reader.onload = async () => {
             const base64 = reader.result as string;
+            setImageDataUrl(base64);
             await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
             if (onModUpdated) onModUpdated();
           };

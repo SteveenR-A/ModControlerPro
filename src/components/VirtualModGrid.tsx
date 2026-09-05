@@ -30,9 +30,10 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
 
+  // Solo resetear a "ALL" cuando cambia el juego activo (gameId)
   useEffect(() => {
     setSelectedCategory("ALL");
-  }, [categories]);
+  }, [gameId]);
 
   // Verifica si un mod está actualmente activo en el juego
   const checkIsActive = (mod: ModItem): boolean => {

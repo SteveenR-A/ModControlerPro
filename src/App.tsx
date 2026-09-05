@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { GameProfile, GameCatalog, GameStateResponse, ModItem, UntrackedModGroup } from "./types";
 import { api } from "./lib/api";
 import { Sidebar } from "./components/Sidebar";
@@ -248,18 +248,24 @@ export const App: React.FC = () => {
   };
 
   // Convertir catálogo en lista de mods filtrando estrictamente por las categorías del juego activo (excluyendo ReShade de la biblioteca de trajes/armas ya que tiene ReShade Studio dedicado)
-  const validCategories = activeGame?.categories?.filter((c) => c.id !== "ReShade") || [];
-  const validCategoryIds = new Set(validCategories.map((c) => c.id));
-  const allMods: ModItem[] = [];
-  if (catalog?.categories && validCategoryIds.size > 0) {
-    for (const [catId, catMods] of Object.entries(catalog.categories)) {
-      if (validCategoryIds.has(catId)) {
-        for (const item of Object.values(catMods)) {
-          allMods.push(item);
+  const validCategories = useMemo(() => {
+    return activeGame?.categories?.filter((c) => c.id !== "ReShade") || [];
+  }, [activeGame?.id, activeGame?.categories]);
+
+  const allMods = useMemo(() => {
+    const validCategoryIds = new Set(validCategories.map((c) => c.id));
+    const list: ModItem[] = [];
+    if (catalog?.categories && validCategoryIds.size > 0) {
+      for (const [catId, catMods] of Object.entries(catalog.categories)) {
+        if (validCategoryIds.has(catId)) {
+          for (const item of Object.values(catMods)) {
+            list.push(item);
+          }
         }
       }
     }
-  }
+    return list;
+  }, [catalog, validCategories]);
 
   // Contar mods activos en juego
   let activeModsCount = 0;
