@@ -18,6 +18,46 @@
         "preview_image": null
       }
     },
+    "A2": {
+      "Akeha for A2": {
+        "name": "Akeha for A2",
+        "category": "A2",
+        "files": [
+          "pl010d.dat",
+          "pl010d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\Akeha for A2 (pl010d)-552-1-01-1700518650.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\A2\\Akeha for A2",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": null
+      },
+      "A2 Vanilla (Dirty)": {
+        "name": "A2 Vanilla (Dirty)",
+        "category": "A2",
+        "files": [
+          "07C200C2.dds",
+          "4AC695AA.dds",
+          "669C85FD.dds",
+          "A8A6B7E7.dds",
+          "B08FE0A4.dds",
+          "C904DACB.dds",
+          "pl010d.dat",
+          "pl010d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\A2 Vanilla(Dirty)-30-2-1653130119.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\A2\\A2 Vanilla (Dirty)",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 4096,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": null
+      }
+    },
     "ReShade": {
       "NieR Fantasy ReShade": {
         "name": "NieR Fantasy ReShade",
@@ -56,6 +96,70 @@
       }
     },
     "2B": {
+      "2Bayonetta with Glasses": {
+        "name": "2Bayonetta with Glasses",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2Bayonetta with Glasses-719-1-0-1757290038.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses\\preview.png"
+      },
+      "2B curvy nude body": {
+        "name": "2B curvy nude body",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:/Users/herna/Downloads/2B curvy nude body-192-0-2-1645229165.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body\\preview.png"
+      },
+      "Akeha for 2B (pl000d)": {
+        "name": "Akeha for 2B (pl000d)",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:\\Users\\herna\\Downloads\\Akeha for 2B (pl000d)-552-1-0-1700338277.zip",
+        "path": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata\\2B\\Akeha for 2B (pl000d)",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 29782557,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata\\2B\\Akeha for 2B (pl000d)\\preview.webp"
+      },
+      "2B Black Pearl (pl000d)": {
+        "name": "2B Black Pearl (pl000d)",
+        "category": "2B",
+        "files": [
+          "pl000d.dat",
+          "pl000d.dtt"
+        ],
+        "source_archive": "C:/Users/herna/Downloads/2B Black Pearl (pl000d)-735-1-1-1755023257.zip",
+        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)",
+        "is_active": false,
+        "is_orphaned": false,
+        "size_bytes": 0,
+        "is_adopted": false,
+        "quarantine_path": null,
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)\\preview.png"
+      },
       "2B-A2 in Keyhole Suit (Stellar Blade)": {
         "name": "2B-A2 in Keyhole Suit (Stellar Blade)",
         "category": "2B",
@@ -86,7 +190,7 @@
         "size_bytes": 0,
         "is_adopted": false,
         "quarantine_path": null,
-        "preview_image": null
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B Shinobi Outfit r1.2\\preview.png"
       },
       "2B and A2 in Planet Diving Suit (7th)": {
         "name": "2B and A2 in Planet Diving Suit (7th)",
@@ -136,71 +240,7 @@
         "size_bytes": 0,
         "is_adopted": false,
         "quarantine_path": null,
-        "preview_image": null
-      },
-      "Akeha for 2B (pl000d)": {
-        "name": "Akeha for 2B (pl000d)",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\Downloads\\Akeha for 2B (pl000d)-552-1-0-1700338277.zip",
-        "path": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata\\2B\\Akeha for 2B (pl000d)",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 29782557,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata\\2B\\Akeha for 2B (pl000d)\\preview.webp"
-      },
-      "2Bayonetta with Glasses": {
-        "name": "2Bayonetta with Glasses",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\2Bayonetta with Glasses-719-1-0-1757290038.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2Bayonetta with Glasses",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": null
-      },
-      "2B curvy nude body": {
-        "name": "2B curvy nude body",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:/Users/herna/Downloads/2B curvy nude body-192-0-2-1645229165.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B curvy nude body\\preview.png"
-      },
-      "2B Black Pearl (pl000d)": {
-        "name": "2B Black Pearl (pl000d)",
-        "category": "2B",
-        "files": [
-          "pl000d.dat",
-          "pl000d.dtt"
-        ],
-        "source_archive": "C:/Users/herna/Downloads/2B Black Pearl (pl000d)-735-1-1-1755023257.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 0,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B Black Pearl (pl000d)\\preview.png"
+        "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\EVE from Stellar Blade\\preview.png"
       },
       "2B in Neurolink Suit (Stellar Blade)": {
         "name": "2B in Neurolink Suit (Stellar Blade)",
@@ -219,47 +259,71 @@
         "preview_image": "C:\\Documentos\\ModControler\\library\\2B\\2B in Neurolink Suit (Stellar Blade)\\preview.png"
       }
     },
-    "A2": {
-      "Akeha for A2": {
-        "name": "Akeha for A2",
-        "category": "A2",
+    "Texture": {
+      "BlurColorFogLensOverlay": {
+        "name": "BlurColorFogLensOverlay",
+        "category": "Texture",
         "files": [
-          "pl010d.dat",
-          "pl010d.dtt"
+          "04830FC2.dds",
+          "054F03F3.dds",
+          "0693FA0A.dds",
+          "095E37A1.dds",
+          "09F73040.dds",
+          "0D8A1184.dds",
+          "0FA9598A.dds",
+          "13B8AC3F.dds",
+          "2FF7E746.dds",
+          "370EC599.dds",
+          "412E6B29.dds",
+          "415BDF4F.dds",
+          "4556525C.dds",
+          "531D7AB9.dds",
+          "58DE0892.dds",
+          "594A43C5.dds",
+          "5D144458.dds",
+          "63CC4B96.dds",
+          "6590FFBB.dds",
+          "69F37FC4.dds",
+          "6E324285.dds",
+          "7166C26C.dds",
+          "7F8A85B7.dds",
+          "82949155.dds",
+          "837F00B7.dds",
+          "850165F4.dds",
+          "A3BE9798.dds",
+          "A94E1B98.dds",
+          "AB63CD81.dds",
+          "AD2238AD.dds",
+          "B0DBC48E.dds",
+          "B271FAB9.dds",
+          "B6B0297C.dds",
+          "B80B0B10.dds",
+          "C00E77C5.dds",
+          "C07FF27A.dds",
+          "C4062F15.dds",
+          "C7F15722.dds",
+          "C9054413.dds",
+          "CA876D09.dds",
+          "CB16B41B.dds",
+          "CD005AEE.dds",
+          "CE39F7F9.dds",
+          "D93E5729.dds",
+          "E2A5B048.dds",
+          "E33620F5.dds",
+          "E8DDC367.dds",
+          "F9760816.dds",
+          "FDED07EF.dds",
+          "FEA05DD9.dds"
         ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\Akeha for A2 (pl010d)-552-1-01-1700518650.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\A2\\Akeha for A2",
+        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\BlurColorFogLensOverlay-785-1-1-1777234383.7z",
+        "path": "C:\\Documentos\\ModControler\\library\\Texture\\BlurColorFogLensOverlay",
         "is_active": false,
         "is_orphaned": false,
-        "size_bytes": 0,
+        "size_bytes": 8192,
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": null
       },
-      "A2 Vanilla (Dirty)": {
-        "name": "A2 Vanilla (Dirty)",
-        "category": "A2",
-        "files": [
-          "07C200C2.dds",
-          "4AC695AA.dds",
-          "669C85FD.dds",
-          "A8A6B7E7.dds",
-          "B08FE0A4.dds",
-          "C904DACB.dds",
-          "pl010d.dat",
-          "pl010d.dtt"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\A2 Vanilla(Dirty)-30-2-1653130119.zip",
-        "path": "C:\\Documentos\\ModControler\\library\\A2\\A2 Vanilla (Dirty)",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 4096,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": null
-      }
-    },
-    "Texture": {
       "HD Texture Pack V1.03": {
         "name": "HD Texture Pack V1.03",
         "category": "Texture",
@@ -549,70 +613,6 @@
         "is_active": false,
         "is_orphaned": false,
         "size_bytes": 65536,
-        "is_adopted": false,
-        "quarantine_path": null,
-        "preview_image": null
-      },
-      "BlurColorFogLensOverlay": {
-        "name": "BlurColorFogLensOverlay",
-        "category": "Texture",
-        "files": [
-          "04830FC2.dds",
-          "054F03F3.dds",
-          "0693FA0A.dds",
-          "095E37A1.dds",
-          "09F73040.dds",
-          "0D8A1184.dds",
-          "0FA9598A.dds",
-          "13B8AC3F.dds",
-          "2FF7E746.dds",
-          "370EC599.dds",
-          "412E6B29.dds",
-          "415BDF4F.dds",
-          "4556525C.dds",
-          "531D7AB9.dds",
-          "58DE0892.dds",
-          "594A43C5.dds",
-          "5D144458.dds",
-          "63CC4B96.dds",
-          "6590FFBB.dds",
-          "69F37FC4.dds",
-          "6E324285.dds",
-          "7166C26C.dds",
-          "7F8A85B7.dds",
-          "82949155.dds",
-          "837F00B7.dds",
-          "850165F4.dds",
-          "A3BE9798.dds",
-          "A94E1B98.dds",
-          "AB63CD81.dds",
-          "AD2238AD.dds",
-          "B0DBC48E.dds",
-          "B271FAB9.dds",
-          "B6B0297C.dds",
-          "B80B0B10.dds",
-          "C00E77C5.dds",
-          "C07FF27A.dds",
-          "C4062F15.dds",
-          "C7F15722.dds",
-          "C9054413.dds",
-          "CA876D09.dds",
-          "CB16B41B.dds",
-          "CD005AEE.dds",
-          "CE39F7F9.dds",
-          "D93E5729.dds",
-          "E2A5B048.dds",
-          "E33620F5.dds",
-          "E8DDC367.dds",
-          "F9760816.dds",
-          "FDED07EF.dds",
-          "FEA05DD9.dds"
-        ],
-        "source_archive": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata\\BlurColorFogLensOverlay-785-1-1-1777234383.7z",
-        "path": "C:\\Documentos\\ModControler\\library\\Texture\\BlurColorFogLensOverlay",
-        "is_active": false,
-        "is_orphaned": false,
-        "size_bytes": 8192,
         "is_adopted": false,
         "quarantine_path": null,
         "preview_image": null

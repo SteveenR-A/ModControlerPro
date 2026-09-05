@@ -176,6 +176,14 @@ export const api = {
     });
   },
 
+  openAppDataDir: async (): Promise<string> => {
+    return await invoke<string>("open_app_data_dir");
+  },
+
+  getAppDataDirPath: async (): Promise<string> => {
+    return await invoke<string>("get_app_data_dir_path");
+  },
+
   onGameStateChanged: (callback: () => void): Promise<UnlistenFn> => {
     return listen("game-state-changed", () => {
       callback();

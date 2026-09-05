@@ -2263,6 +2263,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-controler-pro"
+version = "1.0.0"
+dependencies = [
+ "md-5",
+ "notify",
+ "regex",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sevenz-rust",
+ "sysinfo",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "walkdir",
+ "winreg 0.56.0",
+ "zip",
+]
+
+[[package]]
 name = "muda"
 version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3747,29 +3770,6 @@ dependencies = [
  "webview2-com",
  "window-vibrancy",
  "windows 0.61.3",
-]
-
-[[package]]
-name = "tauri-app"
-version = "0.1.0"
-dependencies = [
- "md-5",
- "notify",
- "regex",
- "rfd",
- "serde",
- "serde_json",
- "sevenz-rust",
- "sysinfo",
- "tauri",
- "tauri-build",
- "tauri-plugin-opener",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "walkdir",
- "winreg 0.56.0",
- "zip",
 ]
 
 [[package]]

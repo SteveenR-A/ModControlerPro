@@ -296,6 +296,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Storage & App Data Location (Windows Standard AppData) */}
+      <div className="flex flex-col gap-4">
+        <div>
+          <h2 className="text-base font-bold text-gray-100 flex items-center gap-2">
+            <Folder className="w-4 h-4 text-[#d4b26f]" />
+            <span>Almacenamiento de Datos y Biblioteca (AppData)</span>
+          </h2>
+          <p className="text-xs text-gray-400 mt-1">
+            Mod Controler Pro sigue el estándar oficial de Windows almacenando tus catálogos, capturas y perfiles en el directorio seguro de usuario (<code className="text-[#d4b26f] bg-black/40 px-1 py-0.5 rounded font-mono">%APPDATA%\ModControlerPro</code>).
+          </p>
+        </div>
+
+        <div className="bg-[#141620]/80 border border-white/10 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
+          <div className="flex flex-col gap-1">
+            <span className="text-xs font-bold text-gray-200">Carpeta de Datos de la Aplicación</span>
+            <span className="text-[11px] text-gray-400 font-mono select-text">
+              %APPDATA%\ModControlerPro (o carpeta local en desarrollo)
+            </span>
+          </div>
+
+          <button
+            onClick={async () => {
+              try {
+                await api.openAppDataDir();
+                if (onToast) onToast("success", "Carpeta de datos abierta en el Explorador de Windows.");
+              } catch (err: any) {
+                if (onToast) onToast("error", `Error al abrir carpeta: ${err}`);
+              }
+            }}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-gray-200 text-xs font-semibold transition-all cursor-pointer shrink-0"
+          >
+            <FolderOpen className="w-4 h-4 text-[#d4b26f]" />
+            <span>Abrir Carpeta en Windows</span>
+          </button>
+        </div>
+      </div>
+
+      {/* App Version Info Footer */}
+      <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
+        <span>Mod Controler Pro — Universal Game Mod Manager</span>
+        <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/5 text-[#d4b26f] font-mono font-bold">
+          Versión 1.0.0 (Release)
+        </span>
+      </div>
     </div>
   );
 };

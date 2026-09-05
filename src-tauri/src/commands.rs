@@ -1068,3 +1068,20 @@ pub async fn save_mod_preview_base64(
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
 }
+
+#[tauri::command]
+pub async fn open_app_data_dir(state: State<'_, Arc<AppState>>) -> Result<String, AppError> {
+    let dir = state.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = fs::create_dir_all(&dir);
+        let _ = Command::new("explorer").arg(&dir).spawn();
+        Ok(dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_app_data_dir_path(state: State<'_, Arc<AppState>>) -> Result<String, AppError> {
+    Ok(state.base_dir.to_string_lossy().to_string())
+}
