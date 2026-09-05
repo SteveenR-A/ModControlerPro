@@ -194,11 +194,17 @@ impl GameStateManager {
             if let Ok(content) = std::fs::read_to_string(&ini_path) {
                 for line in content.lines() {
                     let trimmed = line.trim();
-                    if trimmed.starts_with("PresetPath=") {
-                        let path_val = trimmed.trim_start_matches("PresetPath=").trim();
+                    if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                        let path_val = trimmed
+                            .trim_start_matches("CurrentPresetPath=")
+                            .trim_start_matches("PresetPath=")
+                            .trim()
+                            .trim_matches('"');
                         let p = Path::new(path_val);
                         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path_val);
-                        return Some(name.to_string());
+                        if !name.is_empty() {
+                            return Some(name.to_string());
+                        }
                     }
                 }
             }

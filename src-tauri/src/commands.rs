@@ -188,9 +188,31 @@ pub async fn activate_mod(
             .get_profile(&game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
         let cat_path = state.get_catalog_path(&profile);
-        let catalog = GameCatalog::load_or_create(&cat_path);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
 
-        ModInstaller::activate_mod(&profile, &catalog, &category, &mod_name)
+        let res = ModInstaller::activate_mod(&profile, &catalog, &category, &mod_name)?;
+
+        // Actualizar el estado de activación en el catálogo para consistencia inmediata
+        let is_slot_based = profile
+            .categories
+            .iter()
+            .find(|c| c.id == category)
+            .map(|c| c.slot_based)
+            .unwrap_or(true);
+
+        if let Some(cat_mods) = catalog.categories.get_mut(&category) {
+            if is_slot_based {
+                // En categorías de slot único (ej: 2B, A2, 9S, ReShade), desactivar todos los demás mods para evitar conflictos
+                for item in cat_mods.values_mut() {
+                    item.is_active = item.name == mod_name;
+                }
+            } else if let Some(item) = cat_mods.get_mut(&mod_name) {
+                item.is_active = true;
+            }
+        }
+        let _ = catalog.save(&cat_path);
+
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
@@ -207,8 +229,19 @@ pub async fn deactivate_category(
         let profile = state
             .get_profile(&game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
 
-        ModInstaller::deactivate_category(&profile, &category)
+        let res = ModInstaller::deactivate_category(&profile, &category)?;
+
+        if let Some(cat_mods) = catalog.categories.get_mut(&category) {
+            for item in cat_mods.values_mut() {
+                item.is_active = false;
+            }
+        }
+        let _ = catalog.save(&cat_path);
+
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
@@ -227,9 +260,18 @@ pub async fn deactivate_mod(
             .get_profile(&game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
         let cat_path = state.get_catalog_path(&profile);
-        let catalog = GameCatalog::load_or_create(&cat_path);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
 
-        ModInstaller::deactivate_mod(&profile, &catalog, &category, &mod_name)
+        let res = ModInstaller::deactivate_mod(&profile, &catalog, &category, &mod_name)?;
+
+        if let Some(cat_mods) = catalog.categories.get_mut(&category) {
+            if let Some(item) = cat_mods.get_mut(&mod_name) {
+                item.is_active = false;
+            }
+        }
+        let _ = catalog.save(&cat_path);
+
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
@@ -245,8 +287,19 @@ pub async fn safe_vanilla_reset(
         let profile = state
             .get_profile(&game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
 
-        ModInstaller::safe_vanilla_reset(&profile)
+        let res = ModInstaller::safe_vanilla_reset(&profile)?;
+
+        for cat_mods in catalog.categories.values_mut() {
+            for item in cat_mods.values_mut() {
+                item.is_active = false;
+            }
+        }
+        let _ = catalog.save(&cat_path);
+
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?

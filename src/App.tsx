@@ -102,7 +102,7 @@ export const App: React.FC = () => {
     document.body.setAttribute("data-theme", theme);
   }, [theme]);
 
-  // Acciones de mods
+  // Acciones de mods con actualización optimista inmediata
   const handleToggleActive = async (category: string, modName: string) => {
     if (!activeGame) return;
     const catMods = catalog.categories[category] || {};
@@ -112,6 +112,50 @@ export const App: React.FC = () => {
       gameState?.active_slots[category] === modName ||
       Boolean(gameState?.active_slots[category]?.includes(modName)) ||
       Boolean(gameState?.active_mods?.includes(modName));
+
+    const willBeActive = !isCurrentlyActive;
+    const isSlotBased = activeGame.categories.find((c) => c.id === category)?.slot_based ?? true;
+
+    // 1. Actualización optimista inmediata en UI (0 latencia percibida)
+    setCatalog((prev) => {
+      const nextCats = { ...prev.categories };
+      const currentMods = { ...(nextCats[category] || {}) };
+      if (isSlotBased) {
+        for (const k of Object.keys(currentMods)) {
+          currentMods[k] = {
+            ...currentMods[k],
+            is_active: willBeActive && k === modName,
+          };
+        }
+      } else if (currentMods[modName]) {
+        currentMods[modName] = {
+          ...currentMods[modName],
+          is_active: willBeActive,
+        };
+      }
+      nextCats[category] = currentMods;
+      return { ...prev, categories: nextCats };
+    });
+
+    setGameState((prev) => {
+      if (!prev) return null;
+      const nextSlots = { ...prev.active_slots };
+      if (willBeActive) {
+        nextSlots[category] = modName;
+      } else {
+        delete nextSlots[category];
+      }
+      return {
+        ...prev,
+        active_slots: nextSlots,
+        reshade_active_preset:
+          category === "ReShade"
+            ? willBeActive
+              ? modName
+              : undefined
+            : prev.reshade_active_preset,
+      };
+    });
 
     try {
       if (isCurrentlyActive) {
@@ -124,6 +168,7 @@ export const App: React.FC = () => {
       refreshGameData();
     } catch (err: any) {
       addToast("error", err?.toString() || "Error al modificar mod.");
+      refreshGameData();
     }
   };
 
@@ -202,8 +247,9 @@ export const App: React.FC = () => {
     }
   };
 
-  // Convertir catálogo en lista de mods filtrando estrictamente por las categorías del juego activo
-  const validCategoryIds = new Set(activeGame?.categories?.map((c) => c.id) || []);
+  // Convertir catálogo en lista de mods filtrando estrictamente por las categorías del juego activo (excluyendo ReShade de la biblioteca de trajes/armas ya que tiene ReShade Studio dedicado)
+  const validCategories = activeGame?.categories?.filter((c) => c.id !== "ReShade") || [];
+  const validCategoryIds = new Set(validCategories.map((c) => c.id));
   const allMods: ModItem[] = [];
   if (catalog?.categories && validCategoryIds.size > 0) {
     for (const [catId, catMods] of Object.entries(catalog.categories)) {
@@ -272,7 +318,7 @@ export const App: React.FC = () => {
           {currentTab === "library" && (
             <VirtualModGrid
               gameId={activeGame?.id || ""}
-              categories={activeGame?.categories || []}
+              categories={validCategories}
               mods={allMods}
               activeSlots={gameState?.active_slots || {}}
               searchQuery={searchQuery}

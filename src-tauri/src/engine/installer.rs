@@ -103,6 +103,73 @@ impl ModInstaller {
                 let tex_target = game_dir.join("SK_Res").join("inject").join("textures").join("NieRAutomata.exe").join(mod_name);
                 fs::create_dir_all(&tex_target)?;
                 copied_count = Self::copy_mod_files(&source_dir, &tex_target, "*.dds", &mut vortex_link_detected)?;
+            } else if category == "ReShade" {
+                copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
+
+                // Detectar el archivo .ini del preset
+                let mut preset_ini_name = String::new();
+                for f in &mod_item.files {
+                    let f_low = f.to_lowercase();
+                    if f_low.ends_with(".ini") && !f_low.eq("reshade.ini") {
+                        preset_ini_name = f.clone();
+                        break;
+                    }
+                }
+                if preset_ini_name.is_empty() {
+                    if let Ok(entries) = fs::read_dir(&source_dir) {
+                        for e in entries.flatten() {
+                            let path = e.path();
+                            if path.is_file() {
+                                if let Some(ext) = path.extension() {
+                                    if ext.eq_ignore_ascii_case("ini") {
+                                        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                                        if !name.eq_ignore_ascii_case("reshade.ini") {
+                                            preset_ini_name = name.to_string();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if preset_ini_name.is_empty() {
+                    preset_ini_name = format!("{}.ini", mod_name);
+                }
+
+                // Configurar ReShade.ini en el directorio del juego
+                let reshade_ini = game_dir.join("ReShade.ini");
+                let preset_line = format!("CurrentPresetPath=.\\{}", preset_ini_name);
+                let preset_alt = format!("PresetPath=.\\{}", preset_ini_name);
+
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines: Vec<String> = Vec::new();
+                        let mut has_preset = false;
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") {
+                                new_lines.push(preset_line.clone());
+                                has_preset = true;
+                            } else if trimmed.starts_with("PresetPath=") {
+                                new_lines.push(preset_alt.clone());
+                                has_preset = true;
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        if !has_preset {
+                            new_lines.push(preset_line);
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                    }
+                } else {
+                    let default_ini = format!(
+                        "[GENERAL]\r\nCurrentPresetPath=.\\{}\r\nPresetPath=.\\{}\r\nNoReloadOnInit=1\r\nEffectSearchPaths=.\\reshade-shaders\\Shaders\r\nTextureSearchPaths=.\\reshade-shaders\\Textures\r\n",
+                        preset_ini_name, preset_ini_name
+                    );
+                    let _ = fs::write(&reshade_ini, default_ini);
+                }
             }
         } else if profile.id == "black_myth_wukong" {
             let mods_target = game_dir.join("b1").join("Content").join("Paks").join("~mods");
@@ -174,6 +241,23 @@ impl ModInstaller {
                     }
                     let _ = fs::remove_dir_all(&mod_tex_dir);
                 }
+            } else if category == "ReShade" {
+                let reshade_ini = game_dir.join("ReShade.ini");
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines: Vec<String> = Vec::new();
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                                new_lines.push("CurrentPresetPath=".to_string());
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                        count += 1;
+                    }
+                }
             } else {
                 return Self::deactivate_category(profile, category);
             }
@@ -226,6 +310,23 @@ impl ModInstaller {
                 count += Self::clean_glob_files(&data_pl, "pl020d.*")?;
             } else if category == "Weapon" && data_wp.exists() {
                 count += Self::clean_glob_files(&data_wp, "wp*.*")?;
+            } else if category == "ReShade" {
+                let reshade_ini = game_dir.join("ReShade.ini");
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines: Vec<String> = Vec::new();
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                                new_lines.push("CurrentPresetPath=".to_string());
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                        count += 1;
+                    }
+                }
             }
         }
 
@@ -251,6 +352,10 @@ impl ModInstaller {
             let data_wp = game_dir.join("data").join("wp");
             if data_wp.exists() {
                 removed_count += Self::clean_glob_files(&data_wp, "wp*.*")?;
+            }
+            let sk_textures = game_dir.join("SK_Res").join("inject").join("textures").join("NieRAutomata.exe");
+            if sk_textures.exists() {
+                let _ = fs::remove_dir_all(&sk_textures);
             }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");
@@ -289,16 +394,32 @@ impl ModInstaller {
         vortex_link_detected: &mut bool,
     ) -> Result<usize, AppError> {
         let mut count = 0;
-        if let Ok(entries) = fs::read_dir(source_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    let dest = target_dir.join(p.file_name().unwrap());
+        if !source_dir.exists() {
+            return Ok(0);
+        }
+        fs::create_dir_all(target_dir)?;
+
+        for entry in walkdir::WalkDir::new(source_dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() {
+                // Ignorar imágenes de previsualización locales del mod manager
+                if let Some(fn_str) = p.file_name().and_then(|s| s.to_str()) {
+                    if fn_str.to_lowercase().starts_with("preview.") {
+                        continue;
+                    }
+                }
+
+                if let Ok(rel) = p.strip_prefix(source_dir) {
+                    let dest = target_dir.join(rel);
+                    if let Some(parent) = dest.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
                     if dest.exists() && Self::is_vortex_reparse_or_hardlink(&dest) {
                         *vortex_link_detected = true;
                     }
-                    fs::copy(&p, &dest)?;
-                    count += 1;
+                    if fs::copy(p, &dest).is_ok() {
+                        count += 1;
+                    }
                 }
             }
         }
