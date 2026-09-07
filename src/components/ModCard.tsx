@@ -17,6 +17,7 @@ import {
   Palette,
   Copy,
   ClipboardPaste,
+  Wrench,
 } from "lucide-react";
 import { ModItem } from "../types";
 import { api } from "../lib/api";
@@ -28,6 +29,7 @@ interface ModCardProps {
   onToggleActive: () => void;
   onDelete: () => void;
   onRename: (newName: string) => void;
+  onRepair?: () => void;
   onModUpdated?: () => void;
 }
 
@@ -38,6 +40,7 @@ export const ModCard: React.FC<ModCardProps> = ({
   onToggleActive,
   onDelete,
   onRename,
+  onRepair,
   onModUpdated,
 }) => {
   const [showMenu, setShowMenu] = useState(false);
@@ -311,6 +314,19 @@ export const ModCard: React.FC<ModCardProps> = ({
 
                 <div className="my-1 border-t border-white/5" />
 
+                {mod.is_orphaned && onRepair && (
+                  <button
+                    onClick={() => {
+                      setShowMenu(false);
+                      onRepair();
+                    }}
+                    className="w-full text-left px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer font-medium"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Reparar Mod</span>
+                  </button>
+                )}
+
                 <button
                   onClick={() => {
                     setShowMenu(false);
@@ -405,20 +421,27 @@ export const ModCard: React.FC<ModCardProps> = ({
         </div>
 
         {/* Action Button */}
-        <button
-          onClick={onToggleActive}
-          disabled={mod.is_orphaned}
-          className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-            mod.is_orphaned
-              ? "bg-white/[0.03] text-gray-500 cursor-not-allowed border border-white/5"
-              : isActive
-              ? "bg-emerald-500 hover:bg-emerald-400 text-black shadow-md shadow-emerald-500/20"
-              : "bg-white/[0.05] hover:bg-white/[0.1] text-gray-200 hover:text-white border border-white/10"
-          }`}
-        >
-          <Power className={`w-3.5 h-3.5 ${isActive ? "stroke-[2.5]" : ""}`} />
-          <span>{isActive ? "Desactivar" : "Activar"}</span>
-        </button>
+        {mod.is_orphaned ? (
+          <button
+            onClick={onRepair}
+            className="w-full py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white shadow-md shadow-red-950/40 border border-rose-500/30 active:scale-[0.98]"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Reparar Mod</span>
+          </button>
+        ) : (
+          <button
+            onClick={onToggleActive}
+            className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
+              isActive
+                ? "bg-emerald-500 hover:bg-emerald-400 text-black shadow-md shadow-emerald-500/20"
+                : "bg-white/[0.05] hover:bg-white/[0.1] text-gray-200 hover:text-white border border-white/10"
+            }`}
+          >
+            <Power className={`w-3.5 h-3.5 ${isActive ? "stroke-[2.5]" : ""}`} />
+            <span>{isActive ? "Desactivar" : "Activar"}</span>
+          </button>
+        )}
       </div>
     </div>
   );

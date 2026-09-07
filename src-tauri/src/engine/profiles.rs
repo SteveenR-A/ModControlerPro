@@ -57,9 +57,25 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
         get_default_profiles(base_data_dir)
     };
 
+    let mut modified = false;
     for p in &mut profiles {
+        let p_lib = PathBuf::from(&p.library_path);
+        // Si library_path apunta al directorio de desarrollo / src-tauri o es relativa, normalizarla a AppData
+        if p.library_path.is_empty()
+            || p.library_path.contains("src-tauri")
+            || p.library_path.contains("Documentos\\MOD")
+            || !p_lib.is_absolute()
+        {
+            p.library_path = base_data_dir.join("library").join(&p.id).to_string_lossy().to_string();
+            modified = true;
+        }
         p.update_installed_status();
     }
+
+    if modified {
+        let _ = save_profiles(base_data_dir, &profiles);
+    }
+
     profiles
 }
 
@@ -74,8 +90,12 @@ pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(
 }
 
 pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
-    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| "C:\\Users\\herna\\AppData\\Roaming".to_string());
-    let default_vortex_nier = format!("{}\\Vortex\\downloads\\nierautomata", appdata);
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let default_vortex_nier = if !appdata.is_empty() {
+        Some(format!("{}\\Vortex\\downloads\\nierautomata", appdata))
+    } else {
+        None
+    };
 
     vec![
         GameProfile {
@@ -87,7 +107,7 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             process_names: vec!["NieRAutomata.exe".to_string()],
             game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata".to_string(),
             direct_executable: None,
-            vortex_downloads: Some(default_vortex_nier),
+            vortex_downloads: default_vortex_nier,
             library_path: base_data_dir.join("library").join("nier_automata").to_string_lossy().to_string(),
             categories: vec![
                 GameCategory {

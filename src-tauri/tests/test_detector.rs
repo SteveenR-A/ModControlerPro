@@ -25,7 +25,7 @@ fn test_clean_mod_name_underscores_and_parentheses() {
 
 #[test]
 fn test_detect_nier_flat_2b_mod() {
-    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
     let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
 
     // Estructura plana típica que rompe Vortex
@@ -52,7 +52,7 @@ fn test_detect_nier_flat_2b_mod() {
 
 #[test]
 fn test_detect_nier_nested_a2_mod() {
-    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
     let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
 
     let entries = vec![
@@ -68,7 +68,7 @@ fn test_detect_nier_nested_a2_mod() {
 
 #[test]
 fn test_detect_nier_reshade_preset() {
-    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
     let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
 
     let entries = vec![
@@ -85,7 +85,7 @@ fn test_detect_nier_reshade_preset() {
 
 #[test]
 fn test_detect_nier_weapon_mod() {
-    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
     let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
 
     let entries = vec![
@@ -100,7 +100,7 @@ fn test_detect_nier_weapon_mod() {
 
 #[test]
 fn test_detect_silksong_dll_mod() {
-    let profiles = get_default_profiles(&PathBuf::from("C:\\Documentos\\MOD"));
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
     let silksong = profiles.iter().find(|p| p.id == "silksong").unwrap();
 
     let entries = vec![

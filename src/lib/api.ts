@@ -12,6 +12,8 @@ import {
   SteamGameDetected,
   ReshadeBlackScreenStatus,
   NewCustomGamePayload,
+  ModRepairResult,
+  GameRepairSummary,
 } from "../types";
 
 export const api = {
@@ -182,6 +184,22 @@ export const api = {
 
   getAppDataDirPath: async (): Promise<string> => {
     return await invoke<string>("get_app_data_dir_path");
+  },
+
+  repairOrphanedMods: async (gameId: string): Promise<GameRepairSummary> => {
+    return await invoke<GameRepairSummary>("repair_orphaned_mods", { gameId });
+  },
+
+  repairSingleMod: async (
+    gameId: string,
+    category: string,
+    modName: string
+  ): Promise<ModRepairResult> => {
+    return await invoke<ModRepairResult>("repair_single_mod", {
+      gameId,
+      category,
+      modName,
+    });
   },
 
   onGameStateChanged: (callback: () => void): Promise<UnlistenFn> => {

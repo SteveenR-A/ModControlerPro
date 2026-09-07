@@ -18,6 +18,12 @@ target/
 src-tauri/target/
 src-tauri/gen/schemas/
 src-tauri/cache/
+cache/
+
+# Mod Controler Pro - Local runtime, cache and mod libraries
+library/
+src-tauri/library/
+*.dds
 
 # Editor directories and files
 .vscode/*

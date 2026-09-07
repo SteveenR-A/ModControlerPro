@@ -13,6 +13,7 @@ interface VirtualModGridProps {
   onDelete: (category: string, modName: string) => void;
   onRename: (category: string, oldName: string, newName: string) => void;
   onOpenImport: () => void;
+  onRepairMod?: (category: string, modName: string) => void;
   onModUpdated?: () => void;
 }
 
@@ -26,6 +27,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   onDelete,
   onRename,
   onOpenImport,
+  onRepairMod,
   onModUpdated,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
@@ -163,6 +165,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
                   onToggleActive={() => onToggleActive(mod.category, mod.name)}
                   onDelete={() => onDelete(mod.category, mod.name)}
                   onRename={(newName) => onRename(mod.category, mod.name, newName)}
+                  onRepair={() => onRepairMod?.(mod.category, mod.name)}
                   onModUpdated={onModUpdated}
                 />
               );

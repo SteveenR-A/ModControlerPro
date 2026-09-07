@@ -9,31 +9,22 @@ use crate::commands::*;
 use crate::engine::watcher::ModWatcher;
 
 fn resolve_app_base_dir() -> PathBuf {
-    let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if current_dir.join("src-tauri").exists() {
-        return current_dir;
+    // Si el usuario especifica explícitamente el modo portable vía variable de entorno
+    if std::env::var("MOD_CONTROLER_PORTABLE").is_ok() {
+        return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     }
 
-    let local_dev_dir = PathBuf::from("C:\\Documentos\\MOD");
-    if local_dev_dir.join("src-tauri").exists() && std::env::var("MOD_CONTROLER_PORTABLE").is_ok() {
-        return local_dev_dir;
-    }
-
+    // Estándar oficial de Windows: %APPDATA%\ModControlerPro
     if let Ok(appdata) = std::env::var("APPDATA") {
         let appdata_dir = PathBuf::from(appdata).join("ModControlerPro");
         let _ = std::fs::create_dir_all(&appdata_dir);
         let _ = std::fs::create_dir_all(appdata_dir.join("library"));
         let _ = std::fs::create_dir_all(appdata_dir.join("cache"));
-
-        let local_profiles = local_dev_dir.join("src-tauri").join("profiles.json");
-        let appdata_profiles = appdata_dir.join("profiles.json");
-        if !appdata_profiles.exists() && local_profiles.exists() {
-            let _ = std::fs::copy(&local_profiles, &appdata_profiles);
-        }
-
         appdata_dir
     } else {
-        current_dir
+        let fallback_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".modcontroler");
+        let _ = std::fs::create_dir_all(&fallback_dir);
+        fallback_dir
     }
 }
 
@@ -88,6 +79,8 @@ pub fn run() {
             save_mod_preview_base64,
             open_app_data_dir,
             get_app_data_dir_path,
+            repair_orphaned_mods,
+            repair_single_mod,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

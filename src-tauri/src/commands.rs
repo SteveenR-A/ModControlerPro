@@ -14,6 +14,7 @@ use crate::engine::hash_cache::HashCache;
 use crate::engine::installer::{InstallResult, ModInstaller};
 use crate::engine::migration::{MigrationReport, PythonMigration};
 use crate::engine::profiles::{load_profiles, save_profiles, GameCategory, GameProfile};
+use crate::engine::repair::{GameRepairSummary, ModRepairEngine, ModRepairResult};
 use crate::engine::steam_detector::{SteamDetector, SteamGameDetected};
 use crate::engine::vortex::{VortexBridge, VortexDownloadItem};
 use crate::error::AppError;
@@ -67,7 +68,7 @@ pub async fn get_catalog(
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
         let cat_path = state.get_catalog_path(&profile);
         let mut catalog = GameCatalog::load_or_create(&cat_path);
-        catalog.validate_and_update_orphans();
+        catalog.validate_and_update_orphans_with_lib(Some(&profile.get_library_dir()));
         catalog.reconcile_active_state(&profile, &state.hash_cache);
         Ok(catalog)
     })
@@ -1137,4 +1138,48 @@ pub async fn open_app_data_dir(state: State<'_, Arc<AppState>>) -> Result<String
 #[tauri::command]
 pub async fn get_app_data_dir_path(state: State<'_, Arc<AppState>>) -> Result<String, AppError> {
     Ok(state.base_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn repair_orphaned_mods(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+) -> Result<GameRepairSummary, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let profile = state
+            .get_profile(&game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
+
+        let summary = ModRepairEngine::repair_game(&profile, &mut catalog, &cat_path)?;
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn repair_single_mod(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+    category: String,
+    mod_name: String,
+) -> Result<ModRepairResult, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let profile = state
+            .get_profile(&game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
+
+        let result = ModRepairEngine::repair_single_mod(&profile, &mut catalog, &cat_path, &category, &mod_name)?;
+        Ok(result)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
 }

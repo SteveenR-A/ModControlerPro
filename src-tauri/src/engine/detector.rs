@@ -13,6 +13,7 @@ pub struct FileMapping {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct ModProposal {
     pub archive_path: String,
     pub clean_name: String,

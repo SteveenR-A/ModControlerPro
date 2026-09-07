@@ -151,17 +151,22 @@ impl GameCatalog {
     }
 
     pub fn validate_and_update_orphans(&mut self) {
+        self.validate_and_update_orphans_with_lib(None);
+    }
+
+    pub fn validate_and_update_orphans_with_lib(&mut self, library_dir: Option<&Path>) {
         for mods in self.categories.values_mut() {
             for item in mods.values_mut() {
                 let mut p = PathBuf::from(&item.path);
 
-                // Auto-healing si la ruta vieja de Python no existe pero sí está en la biblioteca
+                // Auto-healing dinámico multijuego si la ruta no existe pero los archivos están en la biblioteca
                 if !p.exists() {
-                    let candidates = [
-                        PathBuf::from("src-tauri").join("library").join("nier_automata").join(&item.category).join(&item.name),
-                        PathBuf::from("library").join("nier_automata").join(&item.category).join(&item.name),
-                        PathBuf::from("C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata").join(&item.category).join(&item.name),
-                    ];
+                    let mut candidates = Vec::new();
+                    if let Some(lib) = library_dir {
+                        candidates.push(lib.join(&item.category).join(&item.name));
+                        candidates.push(lib.join(&item.name));
+                    }
+
                     for cand in candidates {
                         if cand.exists() {
                             item.path = cand.to_string_lossy().to_string();

@@ -10,8 +10,8 @@
     ],
     "game_path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata",
     "direct_executable": null,
-    "vortex_downloads": "C:\\Users\\herna\\AppData\\Roaming\\Vortex\\downloads\\nierautomata",
-    "library_path": "C:\\Documentos\\MOD\\src-tauri\\library\\nier_automata",
+    "vortex_downloads": null,
+    "library_path": ".\\library\\nier_automata",
     "categories": [
       {
         "id": "2B",
@@ -105,7 +105,7 @@
     "game_path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight",
     "direct_executable": null,
     "vortex_downloads": null,
-    "library_path": "C:\\Documentos\\MOD\\src-tauri\\library\\silksong",
+    "library_path": ".\\library\\silksong",
     "categories": [
       {
         "id": "Mods",
@@ -124,6 +124,6 @@
     ],
     "supports_reshade": false,
     "supports_vortex_bridge": false,
-    "is_installed": true
+    "is_installed": false
   }
 ]

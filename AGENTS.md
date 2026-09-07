@@ -21,7 +21,7 @@ Este documento define la arquitectura, las directrices de codificación y los in
    - El reseteo vainilla solo elimina o desactiva archivos inyectados en las carpetas temporales configuradas por el perfil (`data/pl`, `data/wp`, `~mods`, etc.).
 
 2. **Aislamiento Estricto por Juego:**
-   - Cada juego posee su propio catálogo (`src-tauri/library/<game_id>/catalog.json`).
+   - Cada juego posee su propio catálogo y biblioteca aislada en el directorio de datos de la aplicación (`%APPDATA%/ModControlerPro/library/<game_id>/catalog.json`). Bajo ninguna circunstancia se deben guardar catálogos, descargas o archivos de mods dentro del árbol del repositorio (`src-tauri/library/`).
    - Los mods de un juego **nunca** deben mostrarse ni filtrarse en la biblioteca de otro juego.
    - El frontend filtra estrictamente las categorías activas basándose en `activeGame.categories`.
 

@@ -132,3 +132,20 @@ export interface MigrationReport {
   orphaned_count: number;
   categories_imported: string[];
 }
+
+export interface ModRepairResult {
+  mod_name: string;
+  category: string;
+  success: boolean;
+  message: string;
+  recovered_from: "relocated" | "source_archive" | "game_dir" | "none" | string;
+}
+
+export interface GameRepairSummary {
+  game_id: string;
+  total_orphans: number;
+  repaired_count: number;
+  failed_count: number;
+  results: ModRepairResult[];
+}
+

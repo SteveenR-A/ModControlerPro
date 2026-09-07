@@ -12,6 +12,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { SettingsView } from "./components/SettingsView";
 import { ToastContainer, ToastMessage } from "./components/Toast";
 import { OrphanBanner } from "./components/OrphanBanner";
+import { OrphanRepairBanner } from "./components/OrphanRepairBanner";
 import "./App.css";
 
 export const App: React.FC = () => {
@@ -24,6 +25,7 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<string>("yorha");
   const [untrackedGroups, setUntrackedGroups] = useState<UntrackedModGroup[]>([]);
   const [isAdopting, setIsAdopting] = useState<boolean>(false);
+  const [isRepairing, setIsRepairing] = useState<boolean>(false);
 
   // Modals
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
@@ -241,9 +243,54 @@ export const App: React.FC = () => {
       addToast("success", "Mod externo adoptado con éxito.");
       refreshGameData();
     } catch (err: any) {
-      addToast("error", err?.toString() || "Error al adoptar mod externo.");
+      addToast("error", `Error adoptando mod: ${err?.message || err}`);
     } finally {
       setIsAdopting(false);
+    }
+  };
+
+  // Auto-reparación de mods huérfanos
+  const handleRepairAllOrphans = async () => {
+    if (!activeGame) return;
+    setIsRepairing(true);
+    try {
+      const summary = await api.repairOrphanedMods(activeGame.id);
+      if (summary.repaired_count > 0) {
+        addToast(
+          "success",
+          `¡Auto-reparación completada! Se restauraron ${summary.repaired_count} mods exitosamente.`
+        );
+      } else if (summary.total_orphans === 0) {
+        addToast("info", "No hay mods huérfanos que requieran reparación.");
+      } else {
+        addToast(
+          "error",
+          `No se pudieron reparar ${summary.failed_count} mods. Comprueba los archivos fuente.`
+        );
+      }
+      await refreshGameData();
+    } catch (err: any) {
+      addToast("error", `Error al auto-reparar mods: ${err?.message || err}`);
+    } finally {
+      setIsRepairing(false);
+    }
+  };
+
+  const handleRepairSingleMod = async (category: string, modName: string) => {
+    if (!activeGame) return;
+    setIsRepairing(true);
+    try {
+      const res = await api.repairSingleMod(activeGame.id, category, modName);
+      if (res.success) {
+        addToast("success", `Mod '${modName}' reparado exitosamente (${res.recovered_from}).`);
+      } else {
+        addToast("error", `No se pudo reparar '${modName}': ${res.message}`);
+      }
+      await refreshGameData();
+    } catch (err: any) {
+      addToast("error", `Error al reparar mod: ${err?.message || err}`);
+    } finally {
+      setIsRepairing(false);
     }
   };
 
@@ -266,6 +313,11 @@ export const App: React.FC = () => {
     }
     return list;
   }, [catalog, validCategories]);
+
+  // Mods huérfanos que necesitan reparación de archivos
+  const orphanedMods = useMemo(() => {
+    return allMods.filter((m) => m.is_orphaned);
+  }, [allMods]);
 
   // Contar mods activos en juego
   let activeModsCount = 0;
@@ -319,6 +371,15 @@ export const App: React.FC = () => {
           isAdopting={isAdopting}
         />
 
+        {/* Banner de Auto-Reparación de Mods Huérfanos en Biblioteca */}
+        <OrphanRepairBanner
+          orphanedMods={orphanedMods}
+          onRepairAll={handleRepairAllOrphans}
+          onRepairSingle={handleRepairSingleMod}
+          isRepairing={isRepairing}
+          activeGameName={activeGame?.name}
+        />
+
         {/* Tab Content */}
         <main className="flex-1 overflow-hidden">
           {currentTab === "library" && (
@@ -332,6 +393,7 @@ export const App: React.FC = () => {
               onDelete={handleDeleteMod}
               onRename={handleRenameMod}
               onOpenImport={() => setIsImportOpen(true)}
+              onRepairMod={handleRepairSingleMod}
               onModUpdated={refreshGameData}
             />
           )}
