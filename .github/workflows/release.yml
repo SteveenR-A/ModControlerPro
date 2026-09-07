@@ -71,4 +71,5 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/*.exe
+          retention-days: 3
           if-no-files-found: warn
