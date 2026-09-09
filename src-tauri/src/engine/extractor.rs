@@ -11,9 +11,11 @@ pub struct Extractor;
 impl Extractor {
     pub fn find_7z_binary() -> Option<PathBuf> {
         // 1. Scoop shim
-        let scoop_7z = dirs_fallback().join("scoop/shims/7z.exe");
-        if scoop_7z.exists() {
-            return Some(scoop_7z);
+        if let Some(base_dir) = dirs_fallback() {
+            let scoop_7z = base_dir.join("scoop/shims/7z.exe");
+            if scoop_7z.exists() {
+                return Some(scoop_7z);
+            }
         }
         // 2. Program Files
         let pf_7z = PathBuf::from("C:\\Program Files\\7-Zip\\7z.exe");
@@ -196,10 +198,12 @@ impl Extractor {
     }
 }
 
-fn dirs_fallback() -> PathBuf {
+fn dirs_fallback() -> Option<PathBuf> {
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        PathBuf::from(profile)
+        Some(PathBuf::from(profile))
+    } else if let Ok(home) = std::env::var("HOME") {
+        Some(PathBuf::from(home))
     } else {
-        PathBuf::from("C:\\Users\\herna")
+        None
     }
 }

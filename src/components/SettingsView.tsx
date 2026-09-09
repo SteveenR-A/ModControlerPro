@@ -279,7 +279,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
         <span>Mod Controler Pro — Universal Game Mod Manager</span>
         <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/5 text-[#d4b26f] font-mono font-bold">
-          Versión 1.1.0 (Release)
+          Versión 1.2.0 (Release)
         </span>
       </div>
     </div>
