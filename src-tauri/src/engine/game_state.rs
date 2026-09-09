@@ -174,11 +174,13 @@ impl GameStateManager {
         if let Some(cat_mods) = catalog.categories.get(category) {
             for (name, item) in cat_mods {
                 let mod_dir = PathBuf::from(&item.path);
-                let target_candidate = mod_dir.join(active_path.file_name().unwrap());
-                if target_candidate.exists() {
-                    if let Some(cand_hash) = hash_cache.get_hash(&target_candidate) {
-                        if cand_hash == current_hash {
-                            return name.clone();
+                if let Some(file_name) = active_path.file_name() {
+                    let target_candidate = mod_dir.join(file_name);
+                    if target_candidate.exists() {
+                        if let Some(cand_hash) = hash_cache.get_hash(&target_candidate) {
+                            if cand_hash == current_hash {
+                                return name.clone();
+                            }
                         }
                     }
                 }
