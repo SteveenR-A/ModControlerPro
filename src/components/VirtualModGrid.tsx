@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { PackageOpen, Sparkles } from "lucide-react";
 import { GameCategory, ModItem } from "../types";
 import { ModCard } from "./ModCard";
@@ -74,6 +74,37 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
       });
     });
 
+  // Optimización de rendimiento: Precomputar conteos y estados activos de mods por categoría
+  const categoryStats = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const hasActiveMod: Record<string, boolean> = {};
+
+    // Inicializar mapas
+    for (let i = 0; i < categories.length; i++) {
+      counts[categories[i].id] = 0;
+      hasActiveMod[categories[i].id] = false;
+    }
+
+    // Acumular conteos y estados en una sola pasada (O(N))
+    for (let i = 0; i < mods.length; i++) {
+      const mod = mods[i];
+      if (counts[mod.category] !== undefined) {
+        counts[mod.category]++;
+
+        if (!hasActiveMod[mod.category]) {
+          const activeModInCat = activeSlots[mod.category];
+          if (
+            mod.is_active ||
+            (activeModInCat && activeModInCat.includes(mod.name))
+          ) {
+            hasActiveMod[mod.category] = true;
+          }
+        }
+      }
+    }
+    return { counts, hasActiveMod };
+  }, [mods, activeSlots, categories]);
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
       {/* Category Pills Bar */}
@@ -90,15 +121,11 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
         </button>
 
         {categories.map((cat) => {
-          const count = mods.filter((m) => m.category === cat.id).length;
+          const count = categoryStats.counts[cat.id] || 0;
           const isSelected = selectedCategory === cat.id;
           const activeModInCat = activeSlots[cat.id];
           const hasActive =
-            mods.some(
-              (m) =>
-                m.category === cat.id &&
-                (m.is_active || (activeModInCat && activeModInCat.includes(m.name)))
-            ) ||
+            categoryStats.hasActiveMod[cat.id] ||
             (activeModInCat &&
               activeModInCat !== "Vanilla (Original del Juego)" &&
               !activeModInCat.includes("Vanilla"));
