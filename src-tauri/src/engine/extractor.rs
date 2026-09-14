@@ -136,11 +136,11 @@ impl Extractor {
 
         // Para 7z o RAR usamos 7z o sevenz-rust
         if ext == "7z" {
-            let res = sevenz_rust::decompress_file_with_extract_fn(archive_path, dest_dir, |entry, reader, dest| {
+            let res = sevenz_rust::decompress_file_with_extract_fn(archive_path, dest_dir, |entry, reader, _dest| {
                 let entry_name = entry.name().replace('\\', "/");
                 for mapping in mappings {
                     if entry_name == mapping.internal_path || entry_name.ends_with(&mapping.file_name) {
-                        let outpath = dest.join(&mapping.file_name);
+                        let outpath = dest_dir.join(&mapping.file_name);
                         if let Some(p) = outpath.parent() {
                             let _ = fs::create_dir_all(p);
                         }

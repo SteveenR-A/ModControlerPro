@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::catalog::{ModComponent, ModVariant};
 use super::profiles::GameProfile;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -22,6 +23,10 @@ pub struct ModProposal {
     pub file_mappings: Vec<FileMapping>,
     pub total_files: usize,
     pub is_flat_structure: bool,
+    #[serde(default)]
+    pub components: Vec<ModComponent>,
+    #[serde(default)]
+    pub variants: Vec<ModVariant>,
 }
 
 pub struct ModDetector;
@@ -127,6 +132,8 @@ impl ModDetector {
             (highest_score / (norm_entries.len() as f32 * 10.0)).clamp(0.4, 1.0)
         };
 
+        let (components, variants) = Self::detect_components_and_variants(&file_mappings, &norm_entries);
+
         ModProposal {
             archive_path: archive_path.to_string(),
             clean_name,
@@ -135,7 +142,91 @@ impl ModDetector {
             total_files: file_mappings.len(),
             file_mappings,
             is_flat_structure: has_flat_files,
+            components,
+            variants,
         }
+    }
+
+    pub fn detect_components_and_variants(
+        file_mappings: &[FileMapping],
+        entries: &[(String, String)],
+    ) -> (Vec<ModComponent>, Vec<ModVariant>) {
+        let mut components: Vec<ModComponent> = Vec::new();
+        let mut variants: Vec<ModVariant> = Vec::new();
+
+        // 1. Detección de Componentes (Separación Trajes / Armas)
+        let mut outfit_files: Vec<String> = Vec::new();
+        let mut outfit_cat = "2B".to_string();
+        let mut weapon_files: Vec<String> = Vec::new();
+
+        for m in file_mappings {
+            let l = m.file_name.to_lowercase();
+            if l.starts_with("pl00") {
+                outfit_files.push(m.file_name.clone());
+                outfit_cat = "2B".to_string();
+            } else if l.starts_with("pl01") {
+                outfit_files.push(m.file_name.clone());
+                outfit_cat = "A2".to_string();
+            } else if l.starts_with("pl02") {
+                outfit_files.push(m.file_name.clone());
+                outfit_cat = "9S".to_string();
+            } else if l.starts_with("wp") {
+                weapon_files.push(m.file_name.clone());
+            }
+        }
+
+        // Si hay mezcla de trajes y armas, creamos componentes individuales
+        if !outfit_files.is_empty() && !weapon_files.is_empty() {
+            components.push(ModComponent {
+                id: "comp_outfit".to_string(),
+                name: format!("Vestimenta / Aspecto ({})", outfit_cat),
+                category: outfit_cat,
+                files: outfit_files,
+                is_active: true,
+            });
+            components.push(ModComponent {
+                id: "comp_weapon".to_string(),
+                name: "Armas Temáticas".to_string(),
+                category: "Weapon".to_string(),
+                files: weapon_files,
+                is_active: true,
+            });
+        }
+
+        // 2. Detección de Variantes por subcarpetas (ej: "No Skirt", "With Skirt", "Option 1", "Color", etc.)
+        let mut folder_groups: HashMap<String, Vec<String>> = HashMap::new();
+        for (norm, filename) in entries {
+            let parts: Vec<&str> = norm.split('/').collect();
+            if parts.len() >= 2 {
+                let folder = parts[0].trim();
+                let f_low = folder.to_lowercase();
+                if f_low.contains("option")
+                    || f_low.contains("skirt")
+                    || f_low.contains("visor")
+                    || f_low.contains("color")
+                    || f_low.contains("ver")
+                    || f_low.contains("alt")
+                    || f_low.contains("skin")
+                    || f_low.contains("falda")
+                    || f_low.contains("v1")
+                    || f_low.contains("v2")
+                {
+                    folder_groups.entry(folder.to_string()).or_default().push(filename.clone());
+                }
+            }
+        }
+
+        if folder_groups.len() >= 2 {
+            for (idx, (folder_name, files)) in folder_groups.into_iter().enumerate() {
+                variants.push(ModVariant {
+                    id: format!("var_{}", idx),
+                    name: folder_name,
+                    files,
+                });
+            }
+        }
+
+        (components, variants)
     }
 
     fn analyze_nier_entries(

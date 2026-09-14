@@ -83,6 +83,7 @@ impl PythonMigration {
                     is_adopted: false,
                     quarantine_path: None,
                     preview_image,
+                    ..Default::default()
                 });
                 total_imported += 1;
             }

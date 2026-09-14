@@ -130,13 +130,74 @@ pub async fn install_proposal(
             .get_profile(&game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
 
-        let dest_mod_dir = profile
-            .get_library_dir()
-            .join(&proposal.primary_category)
-            .join(&proposal.clean_name);
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
+
+        let archive_path = PathBuf::from(&proposal.archive_path);
+        let archive_filename = archive_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+
+        // 1. Buscar si ya existe este mod en el catálogo para actualizarlo en lugar de crear una nueva tarjeta
+        let mut existing_found: Option<(String, String, ModItem)> = None;
+        for (cat_name, mods) in &catalog.categories {
+            for (m_name, item) in mods {
+                let matches_name = m_name.eq_ignore_ascii_case(&proposal.clean_name);
+                let matches_source = if let Some(ref src) = item.source_archive {
+                    src == &proposal.archive_path
+                        || (!archive_filename.is_empty()
+                            && Path::new(src).file_name().and_then(|s| s.to_str()) == Some(archive_filename))
+                } else {
+                    false
+                };
+
+                if matches_name || matches_source {
+                    existing_found = Some((cat_name.clone(), m_name.clone(), item.clone()));
+                    break;
+                }
+            }
+            if existing_found.is_some() {
+                break;
+            }
+        }
+
+        let is_update = existing_found.is_some();
+        let mut was_active = false;
+        let mut old_preview = None;
+        let mut active_variant = proposal.variants.first().map(|v| v.id.clone());
+
+        let dest_mod_dir = if let Some((old_cat, old_name, old_item)) = existing_found {
+            was_active = old_item.is_active;
+            old_preview = old_item.preview_image;
+            if old_item.active_variant_id.is_some() {
+                active_variant = old_item.active_variant_id;
+            }
+
+            // Si cambió de categoría o de nombre, remover la entrada vieja para evitar tarjetas duplicadas
+            if old_cat != proposal.primary_category || old_name != proposal.clean_name {
+                if let Some(old_cat_mods) = catalog.categories.get_mut(&old_cat) {
+                    old_cat_mods.remove(&old_name);
+                }
+            }
+
+            let existing_dir = PathBuf::from(&old_item.path);
+            if existing_dir.exists() {
+                existing_dir
+            } else {
+                profile
+                    .get_library_dir()
+                    .join(&proposal.primary_category)
+                    .join(&proposal.clean_name)
+            }
+        } else {
+            profile
+                .get_library_dir()
+                .join(&proposal.primary_category)
+                .join(&proposal.clean_name)
+        };
 
         fs::create_dir_all(&dest_mod_dir)?;
-        let archive_path = PathBuf::from(&proposal.archive_path);
 
         let extracted_files = Extractor::extract_archive(&archive_path, &dest_mod_dir, &proposal.file_mappings)?;
         let file_names: Vec<String> = extracted_files
@@ -144,30 +205,41 @@ pub async fn install_proposal(
             .filter_map(|f| f.file_name().and_then(|s| s.to_str()).map(String::from))
             .collect();
 
-        // Actualizar catálogo
-        let cat_path = state.get_catalog_path(&profile);
-        let mut catalog = GameCatalog::load_or_create(&cat_path);
-        let preview_image = GameCatalog::detect_preview_image(&dest_mod_dir);
+        let preview_image = GameCatalog::detect_preview_image(&dest_mod_dir).or(old_preview);
         let mod_item = ModItem {
             name: proposal.clean_name.clone(),
             category: proposal.primary_category.clone(),
             files: file_names,
             source_archive: Some(proposal.archive_path.clone()),
             path: dest_mod_dir.to_string_lossy().to_string(),
-            is_active: false,
+            is_active: was_active,
             is_orphaned: false,
             size_bytes: fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0),
             is_adopted: false,
             quarantine_path: None,
             preview_image,
+            components: proposal.components.clone(),
+            variants: proposal.variants.clone(),
+            active_variant_id: active_variant,
         };
 
         catalog.add_or_update(mod_item);
         catalog.save(&cat_path)?;
 
+        // Si el mod ya estaba activo en el juego, volver a desplegar los archivos actualizados
+        if was_active {
+            let _ = ModInstaller::activate_mod(&profile, &catalog, &proposal.primary_category, &proposal.clean_name);
+        }
+
+        let msg = if is_update {
+            format!("Mod '{}' actualizado exitosamente (archivos renovados en la misma tarjeta).", proposal.clean_name)
+        } else {
+            format!("Mod '{}' importado exitosamente a [{}]", proposal.clean_name, proposal.primary_category)
+        };
+
         Ok(InstallResult {
             success: true,
-            message: format!("Mod '{}' importado exitosamente a [{}]", proposal.clean_name, proposal.primary_category),
+            message: msg,
             files_affected: proposal.file_mappings.len(),
             is_vortex_link_overwritten: false,
         })
@@ -205,10 +277,17 @@ pub async fn activate_mod(
             if is_slot_based {
                 // En categorías de slot único (ej: 2B, A2, 9S, ReShade), desactivar todos los demás mods para evitar conflictos
                 for item in cat_mods.values_mut() {
-                    item.is_active = item.name == mod_name;
+                    let matches = item.name == mod_name;
+                    item.is_active = matches;
+                    for c in &mut item.components {
+                        c.is_active = matches;
+                    }
                 }
             } else if let Some(item) = cat_mods.get_mut(&mod_name) {
                 item.is_active = true;
+                for c in &mut item.components {
+                    c.is_active = true;
+                }
             }
         }
         let _ = catalog.save(&cat_path);
@@ -238,6 +317,9 @@ pub async fn deactivate_category(
         if let Some(cat_mods) = catalog.categories.get_mut(&category) {
             for item in cat_mods.values_mut() {
                 item.is_active = false;
+                for c in &mut item.components {
+                    c.is_active = false;
+                }
             }
         }
         let _ = catalog.save(&cat_path);
@@ -268,11 +350,173 @@ pub async fn deactivate_mod(
         if let Some(cat_mods) = catalog.categories.get_mut(&category) {
             if let Some(item) = cat_mods.get_mut(&mod_name) {
                 item.is_active = false;
+                for c in &mut item.components {
+                    c.is_active = false;
+                }
             }
         }
         let _ = catalog.save(&cat_path);
 
         Ok(res)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn toggle_mod_component(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+    category: String,
+    mod_name: String,
+    component_id: String,
+) -> Result<ModItem, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let profile = state
+            .get_profile(&game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        ModInstaller::ensure_game_not_running(&profile)?;
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
+
+        let mod_item = catalog
+            .get_mod_mut(&category, &mod_name)
+            .ok_or_else(|| AppError::NotFound(format!("Mod '{}' no encontrado", mod_name)))?;
+
+        let comp = mod_item
+            .components
+            .iter_mut()
+            .find(|c| c.id == component_id)
+            .ok_or_else(|| AppError::NotFound(format!("Componente '{}' no encontrado", component_id)))?;
+
+        let new_state = !comp.is_active;
+        comp.is_active = new_state;
+
+        let comp_cat = comp.category.clone();
+        let comp_files = comp.files.clone();
+        let mod_source_dir = PathBuf::from(&mod_item.path);
+        let game_dir = profile.get_active_game_dir();
+
+        let target_dir = if profile.id == "nier_automata" {
+            if comp_cat == "Weapon" {
+                game_dir.join("data").join("wp")
+            } else {
+                game_dir.join("data").join("pl")
+            }
+        } else {
+            let cat_info = profile.categories.iter().find(|c| c.id == comp_cat);
+            let sub = cat_info.map(|c| c.target_dir.clone()).unwrap_or_default();
+            if sub.is_empty() { game_dir.clone() } else { game_dir.join(sub) }
+        };
+
+        if new_state {
+            fs::create_dir_all(&target_dir)?;
+            for f in &comp_files {
+                let target_file = target_dir.join(f);
+                let src_direct = mod_source_dir.join(f);
+                if src_direct.exists() {
+                    let _ = fs::copy(&src_direct, &target_file);
+                } else {
+                    for entry in walkdir::WalkDir::new(&mod_source_dir).into_iter().flatten() {
+                        if entry.file_name() == std::ffi::OsStr::new(f) {
+                            let _ = fs::copy(entry.path(), &target_file);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            for f in &comp_files {
+                let target_file = target_dir.join(f);
+                if target_file.exists() {
+                    let _ = fs::remove_file(&target_file);
+                }
+            }
+        }
+
+        mod_item.is_active = mod_item.components.iter().any(|c| c.is_active);
+        let cloned = mod_item.clone();
+        catalog.save(&cat_path)?;
+
+        Ok(cloned)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn set_mod_variant(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+    category: String,
+    mod_name: String,
+    variant_id: String,
+) -> Result<ModItem, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let profile = state
+            .get_profile(&game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        ModInstaller::ensure_game_not_running(&profile)?;
+        let cat_path = state.get_catalog_path(&profile);
+        let mut catalog = GameCatalog::load_or_create(&cat_path);
+
+        let mod_item = catalog
+            .get_mod_mut(&category, &mod_name)
+            .ok_or_else(|| AppError::NotFound(format!("Mod '{}' no encontrado", mod_name)))?;
+
+        let variant = mod_item
+            .variants
+            .iter()
+            .find(|v| v.id == variant_id)
+            .ok_or_else(|| AppError::NotFound(format!("Variante '{}' no encontrada", variant_id)))?
+            .clone();
+
+        mod_item.active_variant_id = Some(variant_id);
+
+        let mod_dir = PathBuf::from(&mod_item.path);
+        let is_active = mod_item.is_active;
+
+        if is_active {
+            let game_dir = profile.get_active_game_dir();
+            let target_dir = if profile.id == "nier_automata" {
+                if category == "Weapon" {
+                    game_dir.join("data").join("wp")
+                } else {
+                    game_dir.join("data").join("pl")
+                }
+            } else {
+                let cat_info = profile.categories.iter().find(|c| c.id == category);
+                let sub = cat_info.map(|c| c.target_dir.clone()).unwrap_or_default();
+                if sub.is_empty() { game_dir.clone() } else { game_dir.join(sub) }
+            };
+
+            let variant_subfolder = mod_dir.join(&variant.name);
+            fs::create_dir_all(&target_dir)?;
+
+            for f in &variant.files {
+                let target_file = target_dir.join(f);
+                let src_sub = variant_subfolder.join(f);
+                if src_sub.exists() {
+                    let _ = fs::copy(&src_sub, &target_file);
+                    let _ = fs::copy(&src_sub, mod_dir.join(f));
+                } else {
+                    for entry in walkdir::WalkDir::new(&mod_dir).into_iter().flatten() {
+                        if entry.file_name() == std::ffi::OsStr::new(f) {
+                            let _ = fs::copy(entry.path(), &target_file);
+                            let _ = fs::copy(entry.path(), mod_dir.join(f));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let cloned = mod_item.clone();
+        catalog.save(&cat_path)?;
+
+        Ok(cloned)
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
@@ -395,6 +639,7 @@ pub async fn batch_import_vortex(
                             is_adopted: false,
                             quarantine_path: None,
                             preview_image,
+                            ..Default::default()
                         };
 
                         catalog.add_or_update(mod_item);
@@ -881,6 +1126,24 @@ pub async fn pick_archive_file(default_path: Option<String>) -> Result<Option<St
         }
         let file = dialog.pick_file();
         Ok(file.map(|p| p.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn pick_archive_files(default_path: Option<String>) -> Result<Vec<String>, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Seleccionar Archivos de Mods (.zip, .7z, .rar)")
+            .add_filter("Archivos de Mod", &["zip", "7z", "rar"]);
+        if let Some(ref p) = default_path {
+            if std::path::Path::new(p).exists() {
+                dialog = dialog.set_directory(p);
+            }
+        }
+        let files = dialog.pick_files();
+        Ok(files.unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect())
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?

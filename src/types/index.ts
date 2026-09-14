@@ -51,6 +51,20 @@ export interface NewCustomGamePayload {
   steam_app_id?: number;
 }
 
+export interface ModComponent {
+  id: string;
+  name: string;
+  category: string;
+  files: string[];
+  is_active: boolean;
+}
+
+export interface ModVariant {
+  id: string;
+  name: string;
+  files: string[];
+}
+
 export interface ModItem {
   name: string;
   category: string;
@@ -63,6 +77,9 @@ export interface ModItem {
   is_adopted?: boolean;
   quarantine_path?: string;
   preview_image?: string;
+  components?: ModComponent[];
+  variants?: ModVariant[];
+  active_variant_id?: string;
 }
 
 export interface UntrackedFile {
@@ -106,6 +123,8 @@ export interface ModProposal {
   file_mappings: FileMapping[];
   total_files: number;
   is_flat_structure: boolean;
+  components?: ModComponent[];
+  variants?: ModVariant[];
 }
 
 export interface InstallResult {

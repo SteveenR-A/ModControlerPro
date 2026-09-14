@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { Search, FolderDown, RotateCcw, ShieldCheck, RefreshCw } from "lucide-react";
+import { Search, FolderDown, RotateCcw, ShieldCheck, RefreshCw, ExternalLink } from "lucide-react";
 import { GameProfile, GameStateResponse } from "../types";
+import { api } from "../lib/api";
 
 interface TopBarProps {
   activeGame: GameProfile | null;
@@ -54,6 +55,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-gray-300 hover:text-white transition-all cursor-pointer"
         >
           <RefreshCw className="w-4 h-4" />
+        </button>
+
+        {/* Nexus Mods Button */}
+        <button
+          onClick={() => {
+            const url = api.getNexusModsUrl(activeGame?.id, activeGame?.name);
+            api.openExternalUrl(url);
+          }}
+          title={`Abrir página de Nexus Mods de ${activeGame?.name || "este juego"}`}
+          className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#da8129]/15 hover:bg-[#da8129]/25 border border-[#da8129]/30 hover:border-[#da8129]/50 text-[#f59e0b] hover:text-[#fbbf24] text-xs font-semibold transition-all shadow-sm cursor-pointer group"
+        >
+          <ExternalLink className="w-3.5 h-3.5 text-[#da8129] group-hover:scale-110 transition-transform" />
+          <span>Nexus Mods</span>
         </button>
 
         {/* Import Mod Button */}

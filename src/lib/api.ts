@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   GameProfile,
   GameCatalog,
@@ -130,6 +131,38 @@ export const api = {
     return await invoke<string | null>("pick_archive_file", { defaultPath: defaultPath || null });
   },
 
+  pickArchiveFiles: async (defaultPath?: string): Promise<string[]> => {
+    return await invoke<string[]>("pick_archive_files", { defaultPath: defaultPath || null });
+  },
+
+  toggleModComponent: async (
+    gameId: string,
+    category: string,
+    modName: string,
+    componentId: string
+  ): Promise<ModItem> => {
+    return await invoke<ModItem>("toggle_mod_component", {
+      gameId,
+      category,
+      modName,
+      componentId,
+    });
+  },
+
+  setModVariant: async (
+    gameId: string,
+    category: string,
+    modName: string,
+    variantId: string
+  ): Promise<ModItem> => {
+    return await invoke<ModItem>("set_mod_variant", {
+      gameId,
+      category,
+      modName,
+      variantId,
+    });
+  },
+
   pickImageFile: async (defaultPath?: string): Promise<string | null> => {
     return await invoke<string | null>("pick_image_file", { defaultPath: defaultPath || null });
   },
@@ -200,6 +233,38 @@ export const api = {
       category,
       modName,
     });
+  },
+
+  openExternalUrl: async (url: string): Promise<void> => {
+    try {
+      await openUrl(url);
+    } catch (err) {
+      console.warn("Fallo al abrir con openUrl, fallback a window.open:", err);
+      window.open(url, "_blank");
+    }
+  },
+
+  getNexusModsUrl: (gameId?: string, gameName?: string, searchQuery?: string): string => {
+    const gameSlugs: Record<string, string> = {
+      nier_automata: "nierautomata",
+      silksong: "hollowknight",
+      hollow_knight: "hollowknight",
+      elden_ring: "eldenring",
+      black_myth_wukong: "blackmythwukong",
+      cyberpunk_2077: "cyberpunk2077",
+    };
+
+    const slug = gameId ? gameSlugs[gameId] : undefined;
+
+    if (slug) {
+      if (searchQuery && searchQuery.trim()) {
+        return `https://www.nexusmods.com/${slug}/mods?keyword=${encodeURIComponent(searchQuery.trim())}`;
+      }
+      return `https://www.nexusmods.com/${slug}`;
+    }
+
+    const query = searchQuery ? `${gameName || ""} ${searchQuery}` : gameName || "";
+    return `https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(query.trim())}`;
   },
 
   onGameStateChanged: (callback: () => void): Promise<UnlistenFn> => {

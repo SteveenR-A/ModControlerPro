@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { PackageOpen, Sparkles } from "lucide-react";
 import { GameCategory, ModItem } from "../types";
+import { api } from "../lib/api";
 import { ModCard } from "./ModCard";
 
 interface VirtualModGridProps {
@@ -39,6 +40,20 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 
   // Verifica si un mod está actualmente activo en el juego
   const checkIsActive = (mod: ModItem): boolean => {
+    // Si estamos filtrando por una categoría secundaria (ej: "Weapon") y el mod contiene piezas de esa categoría
+    if (selectedCategory !== "ALL" && selectedCategory !== mod.category) {
+      const comp = mod.components?.find((c) => c.category === selectedCategory);
+      if (comp) {
+        const activeModInCat = activeSlots[selectedCategory];
+        return Boolean(
+          comp.is_active ||
+          activeModInCat === mod.name ||
+          (activeModInCat && activeModInCat.includes(mod.name)) ||
+          (activeModInCat && activeModInCat.includes(comp.name))
+        );
+      }
+    }
+
     const activeModName = activeSlots[mod.category];
     return Boolean(
       mod.is_active ||
@@ -50,12 +65,18 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   // Filtrado por categoría y búsqueda, con priorización de activos arriba y orden alfabético A-Z
   const filteredMods = mods
     .filter((mod) => {
-      const matchesCategory = selectedCategory === "ALL" || mod.category === selectedCategory;
+      // Visibilidad en ambas pestañas: visible en su categoría primaria y en cualquier categoría donde tenga componentes
+      const matchesCategory =
+        selectedCategory === "ALL" ||
+        mod.category === selectedCategory ||
+        Boolean(mod.components && mod.components.some((c) => c.category === selectedCategory));
+
       const matchesSearch =
         !searchQuery.trim() ||
         mod.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         mod.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase()));
+        mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        (mod.components && mod.components.some((c) => c.name.toLowerCase().includes(searchQuery.toLowerCase())));
 
       return matchesCategory && matchesSearch;
     })
@@ -88,6 +109,8 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
     // Acumular conteos y estados en una sola pasada (O(N))
     for (let i = 0; i < mods.length; i++) {
       const mod = mods[i];
+
+      // 1. Contar en su categoría principal
       if (counts[mod.category] !== undefined) {
         counts[mod.category]++;
 
@@ -98,6 +121,26 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
             (activeModInCat && activeModInCat.includes(mod.name))
           ) {
             hasActiveMod[mod.category] = true;
+          }
+        }
+      }
+
+      // 2. Contar en categorías secundarias de sus componentes vinculados (ej: armas en pack de 2B)
+      if (mod.components && mod.components.length > 0) {
+        for (const comp of mod.components) {
+          if (comp.category && comp.category !== mod.category && counts[comp.category] !== undefined) {
+            counts[comp.category]++;
+
+            if (!hasActiveMod[comp.category]) {
+              const activeModInCat = activeSlots[comp.category];
+              if (
+                comp.is_active ||
+                (activeModInCat && activeModInCat.includes(mod.name)) ||
+                (activeModInCat && activeModInCat.includes(comp.name))
+              ) {
+                hasActiveMod[comp.category] = true;
+              }
+            }
           }
         }
       }
@@ -185,11 +228,24 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 
               return (
                 <ModCard
-                  key={`${mod.category}-${mod.name}`}
+                  key={`${mod.category}-${mod.name}-${selectedCategory}`}
                   gameId={gameId}
                   mod={mod}
                   isActive={isModActive}
-                  onToggleActive={() => onToggleActive(mod.category, mod.name)}
+                  currentCategory={selectedCategory}
+                  onToggleActive={() => {
+                    // Si estamos en una categoría secundaria (ej: Armas) y el mod tiene componente para dicha categoría
+                    if (selectedCategory !== "ALL" && selectedCategory !== mod.category) {
+                      const comp = mod.components?.find((c) => c.category === selectedCategory);
+                      if (comp) {
+                        api.toggleModComponent(gameId, mod.category, mod.name, comp.id).then(() => {
+                          if (onModUpdated) onModUpdated();
+                        });
+                        return;
+                      }
+                    }
+                    onToggleActive(mod.category, mod.name);
+                  }}
                   onDelete={() => onDelete(mod.category, mod.name)}
                   onRename={(newName) => onRename(mod.category, mod.name, newName)}
                   onRepair={() => onRepairMod?.(mod.category, mod.name)}

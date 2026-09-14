@@ -129,6 +129,7 @@ impl AdoptionEngine {
             is_adopted: true,
             quarantine_path: None,
             preview_image,
+            ..Default::default()
         };
 
         catalog.add_or_update(mod_item.clone());
@@ -179,7 +180,7 @@ impl AdoptionEngine {
                 let total_size: u64 = pl000_files.iter().map(|f| f.size_bytes).sum();
                 groups.push(UntrackedModGroup {
                     group_id: "nier_pl000_untracked".to_string(),
-                    suggested_name: "Traje 2B Externo (Adoptado)".to_string(),
+                    suggested_name: "Traje 2B Externo".to_string(),
                     suggested_category: "2B".to_string(),
                     files: pl000_files,
                     total_size_bytes: total_size,
@@ -189,7 +190,7 @@ impl AdoptionEngine {
                 let total_size: u64 = pl010_files.iter().map(|f| f.size_bytes).sum();
                 groups.push(UntrackedModGroup {
                     group_id: "nier_pl010_untracked".to_string(),
-                    suggested_name: "Traje A2 Externo (Adoptado)".to_string(),
+                    suggested_name: "Traje A2 Externo".to_string(),
                     suggested_category: "A2".to_string(),
                     files: pl010_files,
                     total_size_bytes: total_size,
@@ -199,7 +200,7 @@ impl AdoptionEngine {
                 let total_size: u64 = pl020_files.iter().map(|f| f.size_bytes).sum();
                 groups.push(UntrackedModGroup {
                     group_id: "nier_pl020_untracked".to_string(),
-                    suggested_name: "Traje 9S Externo (Adoptado)".to_string(),
+                    suggested_name: "Traje 9S Externo".to_string(),
                     suggested_category: "9S".to_string(),
                     files: pl020_files,
                     total_size_bytes: total_size,
@@ -241,7 +242,7 @@ impl AdoptionEngine {
                 let total_size: u64 = files.iter().map(|f| f.size_bytes).sum();
                 groups.push(UntrackedModGroup {
                     group_id: format!("nier_wp_{}", stem),
-                    suggested_name: format!("Arma {} (Adoptada)", stem),
+                    suggested_name: format!("Arma {}", stem),
                     suggested_category: "Weapon".to_string(),
                     files,
                     total_size_bytes: total_size,
@@ -278,7 +279,7 @@ impl AdoptionEngine {
                         let clean_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(fn_str);
                         groups.push(UntrackedModGroup {
                             group_id: format!("loose_{}", fn_low),
-                            suggested_name: format!("{} (Adoptado)", clean_stem),
+                            suggested_name: clean_stem.to_string(),
                             suggested_category: category.to_string(),
                             files: vec![file],
                             total_size_bytes: size,

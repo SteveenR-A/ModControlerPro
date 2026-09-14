@@ -1,5 +1,21 @@
-import React, { useState } from "react";
-import { Upload, X, Check, ArrowRight, ShieldCheck, FileSpreadsheet, FolderOpen } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import {
+  Upload,
+  X,
+  Check,
+  ArrowRight,
+  ShieldCheck,
+  FileSpreadsheet,
+  FolderOpen,
+  Layers,
+  Sparkles,
+  Plus,
+  Loader2,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Play,
+} from "lucide-react";
 import { GameProfile, ModProposal } from "../types";
 import { api } from "../lib/api";
 
@@ -10,6 +26,17 @@ interface ImportModalProps {
   initialPath?: string;
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
+}
+
+interface BatchQueueItem {
+  id: string;
+  path: string;
+  fileName: string;
+  proposal: ModProposal | null;
+  editedName: string;
+  editedCategory: string;
+  status: "analyzing" | "ready" | "installing" | "done" | "error";
+  errorMessage?: string;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
@@ -27,16 +54,33 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [editedName, setEditedName] = useState("");
   const [editedCategory, setEditedCategory] = useState("");
 
-  React.useEffect(() => {
+  // Estado para la Cola de Importación Múltiple (Batch Import)
+  const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+
+  useEffect(() => {
     if (initialPath && isOpen) {
       setFilePath(initialPath);
-      handleAnalyze(initialPath);
+      handleAnalyzeSingle(initialPath);
     }
   }, [initialPath, isOpen]);
 
+  // Limpiar estado al cerrar o abrir
+  useEffect(() => {
+    if (!isOpen) {
+      setFilePath("");
+      setProposal(null);
+      setBatchQueue([]);
+      setIsAnalyzing(false);
+      setIsInstalling(false);
+      setIsBatchRunning(false);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
-  const handleAnalyze = async (path: string) => {
+  // Analizar un único archivo
+  const handleAnalyzeSingle = async (path: string) => {
     if (!activeGame || !path.trim()) return;
     setIsAnalyzing(true);
     try {
@@ -51,19 +95,83 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
   };
 
-  const handleBrowseArchive = async () => {
-    try {
-      const selected = await api.pickArchiveFile(filePath || undefined);
-      if (selected) {
-        setFilePath(selected);
-        handleAnalyze(selected);
+  // Encolar múltiples archivos y analizarlos en paralelo
+  const handleQueueFiles = async (paths: string[]) => {
+    if (!activeGame || paths.length === 0) return;
+
+    if (paths.length === 1 && batchQueue.length === 0) {
+      // Flujo directo de mod único con vista previa profunda
+      setFilePath(paths[0]);
+      handleAnalyzeSingle(paths[0]);
+      return;
+    }
+
+    // Agregar a la cola
+    const newItems: BatchQueueItem[] = paths.map((p) => {
+      const parts = p.replace(/\\/g, "/").split("/");
+      const fileName = parts[parts.length - 1] || p;
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+        path: p,
+        fileName,
+        proposal: null,
+        editedName: fileName.replace(/\.[^/.]+$/, ""),
+        editedCategory: activeGame.categories[0]?.id || "Other",
+        status: "analyzing",
+      };
+    });
+
+    setBatchQueue((prev) => [...prev, ...newItems]);
+    setProposal(null); // Entrar a modo cola
+
+    // Analizar cada uno
+    for (const item of newItems) {
+      try {
+        const prop = await api.analyzeArchive(activeGame.id, item.path);
+        setBatchQueue((prev) =>
+          prev.map((i) =>
+            i.id === item.id
+              ? {
+                  ...i,
+                  proposal: prop,
+                  editedName: prop.clean_name,
+                  editedCategory: prop.primary_category,
+                  status: "ready",
+                }
+              : i
+          )
+        );
+      } catch (err: any) {
+        setBatchQueue((prev) =>
+          prev.map((i) =>
+            i.id === item.id
+              ? {
+                  ...i,
+                  status: "error",
+                  errorMessage: err?.toString() || "Error de análisis",
+                }
+              : i
+          )
+        );
       }
-    } catch (err) {
-      console.error(err);
     }
   };
 
-  const handleConfirmInstall = async () => {
+  // Diálogo nativo Windows 11 para examinar archivos (soporta selección múltiple)
+  const handleBrowseArchives = async () => {
+    try {
+      const selected = await api.pickArchiveFiles(filePath || undefined);
+      if (selected && selected.length > 0) {
+        handleQueueFiles(selected);
+      }
+    } catch (err) {
+      console.error("Error al abrir diálogo de archivos:", err);
+    }
+  };
+
+  // Instalar el mod actual de la vista individual
+  // andPickNext: si es true, instala y vuelve a abrir el explorador para instalar el siguiente
+  const handleConfirmInstallSingle = async (andPickNext = false) => {
     if (!activeGame || !proposal) return;
     setIsInstalling(true);
     try {
@@ -76,7 +184,19 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const result = await api.installProposal(activeGame.id, finalProposal);
       if (result.success) {
         onSuccess(result.message);
-        onClose();
+
+        if (andPickNext) {
+          // Resetear estado actual y abrir diálogo de inmediato para el siguiente mod
+          setProposal(null);
+          setFilePath("");
+          setIsInstalling(false);
+          // Invocar el selector de archivos nativo
+          setTimeout(() => {
+            handleBrowseArchives();
+          }, 150);
+        } else {
+          onClose();
+        }
       } else {
         onError("No se pudo completar la instalación del mod.");
       }
@@ -87,42 +207,290 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
   };
 
+  // Ejecutar instalación secuencial de la cola por lotes
+  const handleRunBatchInstall = async () => {
+    if (!activeGame || batchQueue.length === 0 || isBatchRunning) return;
+    setIsBatchRunning(true);
+    let installedCount = 0;
+    let failedCount = 0;
+
+    for (let idx = 0; idx < batchQueue.length; idx++) {
+      const item = batchQueue[idx];
+      if (item.status !== "ready" || !item.proposal) continue;
+
+      setBatchQueue((prev) =>
+        prev.map((i) => (i.id === item.id ? { ...i, status: "installing" } : i))
+      );
+
+      try {
+        const finalProposal: ModProposal = {
+          ...item.proposal,
+          clean_name: item.editedName.trim() || item.proposal.clean_name,
+          primary_category: item.editedCategory || item.proposal.primary_category,
+        };
+
+        const result = await api.installProposal(activeGame.id, finalProposal);
+        if (result.success) {
+          installedCount++;
+          setBatchQueue((prev) =>
+            prev.map((i) => (i.id === item.id ? { ...i, status: "done" } : i))
+          );
+        } else {
+          failedCount++;
+          setBatchQueue((prev) =>
+            prev.map((i) =>
+              i.id === item.id
+                ? { ...i, status: "error", errorMessage: "Error en instalación" }
+                : i
+            )
+          );
+        }
+      } catch (err: any) {
+        failedCount++;
+        setBatchQueue((prev) =>
+          prev.map((i) =>
+            i.id === item.id
+              ? { ...i, status: "error", errorMessage: err?.toString() || "Error" }
+              : i
+          )
+        );
+      }
+    }
+
+    setIsBatchRunning(false);
+    if (installedCount > 0) {
+      onSuccess(
+        `⚡ Lote completado: ${installedCount} ${
+          installedCount === 1 ? "mod instalado" : "mods instalados"
+        } exitosamente.`
+      );
+    }
+    if (failedCount > 0) {
+      onError(`${failedCount} ${failedCount === 1 ? "mod falló" : "mods fallaron"} al instalar.`);
+    }
+  };
+
+  const handleRemoveFromQueue = (id: string) => {
+    setBatchQueue((prev) => prev.filter((i) => i.id !== id));
+  };
+
+  const readyItemsCount = batchQueue.filter((i) => i.status === "ready").length;
+  const doneItemsCount = batchQueue.filter((i) => i.status === "done").length;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-[#161824] border border-white/10 rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh] animate-fade-in">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+      <div className="bg-[#161824] border border-white/10 rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="p-5 border-b border-white/5 flex items-center justify-between">
+        <div className="p-5 border-b border-white/5 flex items-center justify-between bg-black/20">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-[#d4b26f]/15 text-[#d4b26f]">
               <Upload className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-gray-100">Importar Mod al Sistema</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-gray-100">
+                  {batchQueue.length > 0
+                    ? "Cola de Importación de Mods (Lote)"
+                    : "Importar Mod al Sistema"}
+                </h2>
+                {batchQueue.length > 0 && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#d4b26f]/20 text-[#d4b26f] border border-[#d4b26f]/30">
+                    {batchQueue.length} {batchQueue.length === 1 ? "archivo" : "archivos"}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-gray-400">
-                Inyecta y cataloga automáticamente archivos .zip, .rar o .7z en {activeGame?.name || "el juego"}.
+                Inyecta y cataloga automáticamente archivos .zip, .rar o .7z en{" "}
+                <span className="text-[#d4b26f] font-medium">{activeGame?.name || "el juego"}</span>.
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-200 p-1">
+          <button
+            onClick={onClose}
+            disabled={isInstalling || isBatchRunning}
+            className="text-gray-400 hover:text-gray-200 p-1.5 rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
         <div className="p-6 overflow-y-auto flex-1">
-          {!proposal ? (
-            /* Step 1: Input / File Selection */
+          {/* MODO 1: Cola de Importación Múltiple (Batch Queue) */}
+          {batchQueue.length > 0 ? (
+            <div className="flex flex-col gap-4 animate-fade-in">
+              {/* Barra superior de la cola */}
+              <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/5">
+                <div className="flex items-center gap-2 text-xs text-gray-300">
+                  <Layers className="w-4 h-4 text-[#d4b26f]" />
+                  <span>
+                    Mods en cola: <strong>{batchQueue.length}</strong> • Listos:{" "}
+                    <strong className="text-emerald-400">{readyItemsCount}</strong> • Completados:{" "}
+                    <strong className="text-cyan-400">{doneItemsCount}</strong>
+                  </span>
+                </div>
+                <button
+                  onClick={handleBrowseArchives}
+                  disabled={isBatchRunning}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-gray-200 hover:text-white text-xs font-semibold border border-white/10 transition-all cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#d4b26f]" />
+                  <span>Añadir Más</span>
+                </button>
+              </div>
+
+              {/* Lista de Items en la Cola */}
+              <div className="space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">
+                {batchQueue.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={`p-3 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      item.status === "done"
+                        ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
+                        : item.status === "error"
+                        ? "bg-rose-950/20 border-rose-500/30 text-rose-300"
+                        : item.status === "installing"
+                        ? "bg-amber-950/20 border-amber-500/30 text-amber-300 animate-pulse"
+                        : "bg-white/[0.02] border-white/5 text-gray-200 hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-7 h-7 rounded-lg bg-black/40 border border-white/10 flex items-center justify-center shrink-0 text-xs font-bold text-gray-400">
+                        {idx + 1}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <input
+                            type="text"
+                            value={item.editedName}
+                            disabled={item.status === "done" || isBatchRunning}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setBatchQueue((prev) =>
+                                prev.map((i) => (i.id === item.id ? { ...i, editedName: val } : i))
+                              );
+                            }}
+                            className="bg-black/30 px-2 py-1 rounded-md text-xs font-semibold text-white border border-white/10 outline-none focus:border-[#d4b26f] w-full max-w-sm truncate"
+                          />
+                          {item.proposal?.confidence && (
+                            <span className="text-[10px] text-gray-400 shrink-0">
+                              {(item.proposal.confidence * 100).toFixed(0)}% conf.
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-gray-400">
+                          <span className="font-mono truncate max-w-[200px]" title={item.path}>
+                            {item.fileName}
+                          </span>
+                          {item.proposal && (
+                            <span>• {item.proposal.total_files} archivos</span>
+                          )}
+                          {item.proposal?.variants && item.proposal.variants.length > 0 && (
+                            <span className="text-amber-400">
+                              • {item.proposal.variants.length} variantes
+                            </span>
+                          )}
+                          {item.proposal?.components && item.proposal.components.length > 0 && (
+                            <span className="text-cyan-400">
+                              • {item.proposal.components.length} componentes
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {/* Selector de Categoría */}
+                      <select
+                        value={item.editedCategory}
+                        disabled={item.status === "done" || isBatchRunning}
+                        onChange={(e) => {
+                          const cat = e.target.value;
+                          setBatchQueue((prev) =>
+                            prev.map((i) =>
+                              i.id === item.id ? { ...i, editedCategory: cat } : i
+                            )
+                          );
+                        }}
+                        className="bg-[#1c1e2d] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-gray-200 outline-none focus:border-[#d4b26f] cursor-pointer"
+                      >
+                        {activeGame?.categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      {/* Status indicator */}
+                      <div className="w-24 text-center">
+                        {item.status === "analyzing" && (
+                          <span className="text-[11px] text-gray-400 flex items-center justify-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin text-[#d4b26f]" />
+                            Analizando
+                          </span>
+                        )}
+                        {item.status === "ready" && (
+                          <span className="text-[11px] font-semibold text-emerald-400 flex items-center justify-center gap-1">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                            Listo
+                          </span>
+                        )}
+                        {item.status === "installing" && (
+                          <span className="text-[11px] font-semibold text-amber-400 flex items-center justify-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            Instalando
+                          </span>
+                        )}
+                        {item.status === "done" && (
+                          <span className="text-[11px] font-bold text-emerald-400 flex items-center justify-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Instalado
+                          </span>
+                        )}
+                        {item.status === "error" && (
+                          <span
+                            title={item.errorMessage}
+                            className="text-[11px] font-bold text-rose-400 flex items-center justify-center gap-1 cursor-help"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Error
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Quitar de la cola */}
+                      {!isBatchRunning && item.status !== "installing" && (
+                        <button
+                          onClick={() => handleRemoveFromQueue(item.id)}
+                          className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-rose-400 transition-colors cursor-pointer"
+                          title="Quitar de la cola"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : !proposal ? (
+            /* MODO 2: Selección inicial de archivo(s) */
             <div className="flex flex-col gap-4">
               <div
-                onClick={handleBrowseArchive}
+                onClick={handleBrowseArchives}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
                   if (e.dataTransfer.files.length > 0) {
-                    const f = e.dataTransfer.files[0];
-                    const p = (f as any).path || f.name;
-                    setFilePath(p);
-                    handleAnalyze(p);
+                    const paths: string[] = [];
+                    for (let i = 0; i < e.dataTransfer.files.length; i++) {
+                      const f = e.dataTransfer.files[i];
+                      const p = (f as any).path || f.name;
+                      if (p) paths.push(p);
+                    }
+                    if (paths.length > 0) {
+                      handleQueueFiles(paths);
+                    }
                   }
                 }}
                 className="border-2 border-dashed border-white/15 hover:border-[#d4b26f]/50 rounded-2xl p-8 flex flex-col items-center justify-center text-center bg-white/[0.02] hover:bg-white/[0.04] transition-all cursor-pointer group"
@@ -131,21 +499,21 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <Upload className="w-6 h-6" />
                 </div>
                 <h3 className="text-sm font-semibold text-gray-200 mb-1">
-                  Arrastra un archivo o haz clic para abrir el Explorador de Windows
+                  Arrastra uno o varios archivos, o haz clic para abrir Windows
                 </h3>
                 <p className="text-xs text-gray-500 max-w-sm mb-4">
-                  Soporta archivos <strong>.zip, .rar y .7z</strong> descargados de Nexus Mods.
+                  Soporta <strong>múltiples archivos simultáneos</strong> (.zip, .rar y .7z) descargados de Nexus Mods.
                 </p>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleBrowseArchive();
+                    handleBrowseArchives();
                   }}
-                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs text-gray-200 font-semibold transition-all cursor-pointer"
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs text-gray-200 font-semibold transition-all cursor-pointer shadow-md"
                 >
                   <FolderOpen className="w-4 h-4 text-[#d4b26f]" />
-                  <span>Examinar Archivo en Windows</span>
+                  <span>Examinar Archivos en Windows 11</span>
                 </button>
               </div>
 
@@ -158,7 +526,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   className="flex-1 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-gray-100 placeholder-gray-500 outline-none focus:border-[#d4b26f]/50 font-mono"
                 />
                 <button
-                  onClick={() => handleAnalyze(filePath)}
+                  onClick={() => handleAnalyzeSingle(filePath)}
                   disabled={!filePath.trim() || isAnalyzing}
                   className="px-5 py-2.5 rounded-xl bg-[#d4b26f] hover:bg-[#e5c380] text-black text-xs font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -167,7 +535,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               </div>
             </div>
           ) : (
-            /* Step 2: Human-in-the-Loop Interactive Preview */
+            /* MODO 3: Vista previa profunda de mod individual */
             <div className="flex flex-col gap-4 animate-fade-in">
               {/* Confidence & Flat Alert */}
               <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/5">
@@ -185,6 +553,35 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 )}
               </div>
 
+              {/* Detección de Componentes y Variantes */}
+              {(proposal.variants?.length || proposal.components?.length) ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {proposal.variants && proposal.variants.length > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-400 mb-1">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Variantes Detectadas ({proposal.variants.length})</span>
+                      </div>
+                      <p className="text-[11px] text-gray-300">
+                        {proposal.variants.map((v) => v.name).join(" • ")}
+                      </p>
+                    </div>
+                  )}
+
+                  {proposal.components && proposal.components.length > 0 && (
+                    <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-400 mb-1">
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Paquete Modular Detectado</span>
+                      </div>
+                      <p className="text-[11px] text-gray-300">
+                        {proposal.components.map((c) => c.name).join(" + ")}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
               {/* Editable Name & Category Override */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -201,7 +598,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <select
                     value={editedCategory}
                     onChange={(e) => setEditedCategory(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#1c1e2d] border border-white/10 text-xs text-white outline-none focus:border-[#d4b26f]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#1c1e2d] border border-white/10 text-xs text-white outline-none focus:border-[#d4b26f] cursor-pointer"
                   >
                     {activeGame?.categories.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -218,7 +615,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <FileSpreadsheet className="w-3.5 h-3.5 text-gray-400" />
                   <span>Mapeo de Archivos Detectado ({proposal.file_mappings.length} archivos):</span>
                 </label>
-                <div className="max-h-52 overflow-y-auto border border-white/10 rounded-xl bg-black/30 text-xs">
+                <div className="max-h-48 overflow-y-auto border border-white/10 rounded-xl bg-black/30 text-xs">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-white/5 bg-white/[0.02] text-gray-400 text-[11px]">
@@ -251,7 +648,45 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
         {/* Footer */}
         <div className="p-4 border-t border-white/5 flex items-center justify-between bg-black/20">
-          {proposal ? (
+          {batchQueue.length > 0 ? (
+            /* Footer para Cola por Lotes */
+            <>
+              <button
+                onClick={() => setBatchQueue([])}
+                disabled={isBatchRunning}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-400 hover:text-gray-200 transition-colors cursor-pointer"
+              >
+                Limpiar Cola
+              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  onClick={onClose}
+                  disabled={isBatchRunning}
+                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-gray-300 transition-colors cursor-pointer"
+                >
+                  {doneItemsCount > 0 ? "Finalizar" : "Cancelar"}
+                </button>
+                <button
+                  onClick={handleRunBatchInstall}
+                  disabled={isBatchRunning || readyItemsCount === 0}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-lg shadow-emerald-900/40 disabled:opacity-50 cursor-pointer"
+                >
+                  {isBatchRunning ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Instalando Mods...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Instalar Todos los Mods ({readyItemsCount})</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          ) : proposal ? (
+            /* Footer para Mod Único (con opción continua "Instalar y Elegir Otro") */
             <>
               <button
                 onClick={() => setProposal(null)}
@@ -259,15 +694,28 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               >
                 Elegir Otro Archivo
               </button>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <button
                   onClick={onClose}
+                  disabled={isInstalling}
                   className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-gray-300 transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
+
+                {/* Botón de flujo continuo: Instalar y elegir otro de inmediato */}
                 <button
-                  onClick={handleConfirmInstall}
+                  onClick={() => handleConfirmInstallSingle(true)}
+                  disabled={isInstalling}
+                  title="Instala este mod e inmediatamente abre el explorador para seleccionar el siguiente"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-gray-100 hover:text-white text-xs font-semibold border border-white/10 transition-all cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#d4b26f]" />
+                  <span>Instalar y Elegir Otro</span>
+                </button>
+
+                <button
+                  onClick={() => handleConfirmInstallSingle(false)}
                   disabled={isInstalling}
                   className="flex items-center gap-2 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-lg shadow-emerald-900/40 disabled:opacity-50 cursor-pointer"
                 >
@@ -277,6 +725,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               </div>
             </>
           ) : (
+            /* Footer cuando no hay archivo seleccionado aún */
             <div className="w-full flex justify-end">
               <button
                 onClick={onClose}

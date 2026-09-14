@@ -3,7 +3,23 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModComponent {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub files: Vec<String>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModVariant {
+    pub id: String,
+    pub name: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ModItem {
     pub name: String,
     pub category: String,
@@ -19,6 +35,12 @@ pub struct ModItem {
     pub quarantine_path: Option<String>,
     #[serde(default)]
     pub preview_image: Option<String>,
+    #[serde(default)]
+    pub components: Vec<ModComponent>,
+    #[serde(default)]
+    pub variants: Vec<ModVariant>,
+    #[serde(default)]
+    pub active_variant_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -76,6 +98,9 @@ impl GameCatalog {
                                 is_adopted,
                                 quarantine_path: quarantine,
                                 preview_image,
+                                components: Vec::new(),
+                                variants: Vec::new(),
+                                active_variant_id: None,
                             });
                         }
                         converted.categories.insert(cat_name, cat_mods);
@@ -277,6 +302,44 @@ impl GameCatalog {
                 }
             }
 
+            // 4b. Reconciliar componentes de Weapon en packs que están en otras categorías (ej: 2B)
+            if data_wp.exists() {
+                for mods in self.categories.values_mut() {
+                    for item in mods.values_mut() {
+                        let mod_path = PathBuf::from(&item.path);
+                        for comp in &mut item.components {
+                            if comp.category == "Weapon" && !comp.files.is_empty() {
+                                let mut matches = 0;
+                                let mut total = 0;
+                                for f in &comp.files {
+                                    let f_low = f.to_lowercase();
+                                    if f_low.starts_with("wp") && (f_low.ends_with(".dat") || f_low.ends_with(".dtt")) {
+                                        total += 1;
+                                        let active_file = data_wp.join(f);
+                                        let mod_file = mod_path.join(f);
+                                        if active_file.exists() && mod_file.exists() {
+                                            if let (Some(h1), Some(h2)) = (
+                                                hash_cache.get_hash(&active_file),
+                                                hash_cache.get_hash(&mod_file),
+                                            ) {
+                                                if h1 == h2 {
+                                                    matches += 1;
+                                                }
+                                            } else {
+                                                matches += 1;
+                                            }
+                                        } else if active_file.exists() {
+                                            matches += 1;
+                                        }
+                                    }
+                                }
+                                comp.is_active = total > 0 && matches >= total;
+                            }
+                        }
+                    }
+                }
+            }
+
             // Check Vortex deployment state
             let vortex_deployment = game_dir.join("vortex.deployment.json");
             let mut vortex_sources: Vec<String> = Vec::new();
@@ -409,7 +472,7 @@ impl GameCatalog {
         let mut active_path = None;
         for cand in primary_candidates {
             let p = data_pl.join(cand);
-            if p.exists() {
+            if p.exists() && p.is_file() {
                 active_path = Some(p);
                 break;
             }
@@ -424,13 +487,37 @@ impl GameCatalog {
 
         for item in cat_mods.values_mut() {
             item.is_active = false;
-            if let (Some(c_hash), Some(a_path)) = (&current_hash, &active_path) {
-                if let Some(fname) = a_path.file_name() {
-                    let mod_target = Path::new(&item.path).join(fname);
-                    if mod_target.exists() {
-                        if let Some(m_hash) = hash_cache.get_hash(&mod_target) {
-                            if &m_hash == c_hash {
-                                item.is_active = true;
+        }
+
+        let mut matched = false;
+        // 1. Primero intentar emparejar con mods importados oficiales (!is_adopted)
+        if let (Some(c_hash), Some(a_path)) = (&current_hash, &active_path) {
+            if let Some(fname) = a_path.file_name() {
+                for item in cat_mods.values_mut() {
+                    if !item.is_adopted {
+                        let mod_target = Path::new(&item.path).join(fname);
+                        if mod_target.exists() && mod_target.is_file() {
+                            if let Some(m_hash) = hash_cache.get_hash(&mod_target) {
+                                if &m_hash == c_hash {
+                                    item.is_active = true;
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Si no hubo coincidencia con importados, emparejar con mod adoptado
+                if !matched {
+                    for item in cat_mods.values_mut() {
+                        let mod_target = Path::new(&item.path).join(fname);
+                        if mod_target.exists() && mod_target.is_file() {
+                            if let Some(m_hash) = hash_cache.get_hash(&mod_target) {
+                                if &m_hash == c_hash {
+                                    item.is_active = true;
+                                    break;
+                                }
                             }
                         }
                     }

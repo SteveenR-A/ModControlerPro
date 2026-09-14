@@ -64,20 +64,33 @@ impl GameStateManager {
                 }
             }
 
-            // Identify active weapon mods from catalog
+            // Identify active weapon mods from catalog (tanto directos como de packs modulares)
+            let mut active_wp_names = Vec::new();
             if let Some(wp_mods) = catalog.categories.get("Weapon") {
-                let mut active_wp_names = Vec::new();
                 for (name, item) in wp_mods {
                     if item.is_active {
                         active_wp_names.push(name.clone());
                         active_mods.push(name.clone());
                     }
                 }
-                if !active_wp_names.is_empty() {
-                    active_slots.insert("Weapon".to_string(), active_wp_names.join(", "));
-                } else if weapons_count > 0 {
-                    active_slots.insert("Weapon".to_string(), format!("{} archivos de arma activos", weapons_count));
+            }
+            for mods in catalog.categories.values() {
+                for item in mods.values() {
+                    for comp in &item.components {
+                        if comp.category == "Weapon" && comp.is_active {
+                            let label = format!("{} ({})", comp.name, item.name);
+                            if !active_wp_names.contains(&label) && !active_wp_names.contains(&item.name) {
+                                active_wp_names.push(label);
+                                active_mods.push(item.name.clone());
+                            }
+                        }
+                    }
                 }
+            }
+            if !active_wp_names.is_empty() {
+                active_slots.insert("Weapon".to_string(), active_wp_names.join(", "));
+            } else if weapons_count > 0 {
+                active_slots.insert("Weapon".to_string(), format!("{} archivos de arma activos", weapons_count));
             }
 
             // Identify active texture mods from catalog

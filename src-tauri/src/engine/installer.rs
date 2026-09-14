@@ -99,7 +99,25 @@ impl ModInstaller {
             } else if category == "Weapon" {
                 fs::create_dir_all(&data_wp)?;
                 copied_count = Self::copy_mod_files(&source_dir, &data_wp, "wp*", &mut vortex_link_detected)?;
-            } else if category == "Texture" {
+            }
+
+            // Si el mod incluye armas integradas en sus componentes, activarlas en data/wp
+            if category != "Weapon" && mod_item.components.iter().any(|c| c.category == "Weapon") {
+                fs::create_dir_all(&data_wp)?;
+                let _ = Self::copy_mod_files(&source_dir, &data_wp, "wp*", &mut vortex_link_detected);
+            }
+
+            // Si el mod tiene variantes y hay una activa, sobreescribir con los archivos de dicha variante
+            if let Some(ref var_id) = mod_item.active_variant_id {
+                if let Some(var) = mod_item.variants.iter().find(|v| &v.id == var_id) {
+                    let var_dir = source_dir.join(&var.name);
+                    if var_dir.exists() {
+                        let _ = Self::copy_mod_files(&var_dir, &data_pl, "*.*", &mut vortex_link_detected);
+                    }
+                }
+            }
+
+            if category == "Texture" {
                 let tex_target = game_dir.join("SK_Res").join("inject").join("textures").join("NieRAutomata.exe").join(mod_name);
                 fs::create_dir_all(&tex_target)?;
                 copied_count = Self::copy_mod_files(&source_dir, &tex_target, "*.dds", &mut vortex_link_detected)?;
@@ -188,6 +206,13 @@ impl ModInstaller {
             copied_count = Self::copy_mod_files(&source_dir, &target_dir, "*.*", &mut vortex_link_detected)?;
         }
 
+        if copied_count == 0 && !mod_item.files.is_empty() {
+            return Err(AppError::Custom(format!(
+                "No se pudieron copiar archivos para el mod '{}'. Verifica permisos en el directorio del juego o que los archivos no estén bloqueados.",
+                mod_name
+            )));
+        }
+
         let mut msg = format!("Mod '{}' activado exitosamente ({} archivos instalados).", mod_name, copied_count);
         if vortex_link_detected {
             msg.push_str(" Nota: Vortex detectará este cambio como modificación externa, pero la coexistencia es segura.");
@@ -259,6 +284,18 @@ impl ModInstaller {
                     }
                 }
             } else {
+                if let Some(item) = mod_item {
+                    if item.components.iter().any(|c| c.category == "Weapon") {
+                        for f in &item.files {
+                            if f.to_lowercase().starts_with("wp") {
+                                let target = data_wp.join(f);
+                                if target.exists() {
+                                    let _ = fs::remove_file(&target);
+                                }
+                            }
+                        }
+                    }
+                }
                 return Self::deactivate_category(profile, category);
             }
         } else {
@@ -399,6 +436,13 @@ impl ModInstaller {
         }
         fs::create_dir_all(target_dir)?;
 
+        let is_flat_game_dir = target_dir
+            .components()
+            .last()
+            .and_then(|c| c.as_os_str().to_str())
+            .map(|s| s.eq_ignore_ascii_case("pl") || s.eq_ignore_ascii_case("wp"))
+            .unwrap_or(false);
+
         for entry in walkdir::WalkDir::new(source_dir).into_iter().filter_map(|e| e.ok()) {
             let p = entry.path();
             if p.is_file() {
@@ -409,17 +453,31 @@ impl ModInstaller {
                     }
                 }
 
-                if let Ok(rel) = p.strip_prefix(source_dir) {
-                    let dest = target_dir.join(rel);
-                    if let Some(parent) = dest.parent() {
-                        let _ = fs::create_dir_all(parent);
+                let dest = if is_flat_game_dir {
+                    if let Some(fname) = p.file_name() {
+                        target_dir.join(fname)
+                    } else {
+                        continue;
                     }
-                    if dest.exists() && Self::is_vortex_reparse_or_hardlink(&dest) {
-                        *vortex_link_detected = true;
-                    }
-                    if fs::copy(p, &dest).is_ok() {
-                        count += 1;
-                    }
+                } else if let Ok(rel) = p.strip_prefix(source_dir) {
+                    target_dir.join(rel)
+                } else {
+                    continue;
+                };
+
+                // Si por alguna razón dest ya existe como directorio en vez de archivo, limpiarlo
+                if dest.exists() && dest.is_dir() {
+                    let _ = fs::remove_dir_all(&dest);
+                }
+
+                if let Some(parent) = dest.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if dest.exists() && Self::is_vortex_reparse_or_hardlink(&dest) {
+                    *vortex_link_detected = true;
+                }
+                if fs::copy(p, &dest).is_ok() {
+                    count += 1;
                 }
             }
         }
@@ -434,9 +492,9 @@ impl ModInstaller {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_file() {
-                    let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if fn_str.starts_with(prefix) || prefix.is_empty() {
+                let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if fn_str.starts_with(prefix) || prefix.is_empty() {
+                    if p.is_file() {
                         // Backup a cuarentena antes de borrar para prevenir pérdida accidental
                         if let Some(q_dir) = &quarantine_dir {
                             let _ = fs::create_dir_all(q_dir);
@@ -444,6 +502,11 @@ impl ModInstaller {
                         }
 
                         if fs::remove_file(&p).is_ok() {
+                            count += 1;
+                        }
+                    } else if p.is_dir() {
+                        // Eliminar subdirectorios erróneos creados con el nombre de un archivo del slot
+                        if fs::remove_dir_all(&p).is_ok() {
                             count += 1;
                         }
                     }

@@ -57,6 +57,7 @@ fn test_repair_relocated_strategy() {
             is_adopted: false,
             quarantine_path: None,
             preview_image: None,
+            ..Default::default()
         },
     );
     catalog.categories.insert("Costumes".to_string(), mods);
@@ -143,6 +144,7 @@ fn test_repair_from_zip_archive_strategy() {
             is_adopted: false,
             quarantine_path: None,
             preview_image: None,
+            ..Default::default()
         },
     );
     catalog.categories.insert("Armor".to_string(), mods);

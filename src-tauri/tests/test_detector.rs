@@ -111,3 +111,38 @@ fn test_detect_silksong_dll_mod() {
     assert_eq!(proposal.primary_category, "Mods");
     assert_eq!(proposal.file_mappings[0].target_relative_path, "Mods/CustomKnight.dll");
 }
+
+#[test]
+fn test_detect_modular_pack_outfit_and_weapon() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "pl000d.dat".to_string(),
+        "pl000d.dtt".to_string(),
+        "wp0070.dat".to_string(),
+        "wp0070.dtt".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "2B Combat Dress and Katana Pack.zip");
+    assert_eq!(proposal.components.len(), 2);
+    assert_eq!(proposal.components[0].category, "2B");
+    assert_eq!(proposal.components[1].category, "Weapon");
+}
+
+#[test]
+fn test_detect_fomod_lite_variants() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "Option Con Falda/pl000d.dat".to_string(),
+        "Option Con Falda/pl000d.dtt".to_string(),
+        "Option Sin Falda/pl000d.dat".to_string(),
+        "Option Sin Falda/pl000d.dtt".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "2B Maid Outfit Variants.zip");
+    assert!(proposal.variants.len() >= 2);
+}
+

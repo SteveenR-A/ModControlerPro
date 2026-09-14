@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Check,
   Power,
@@ -7,7 +7,6 @@ import {
   Edit3,
   AlertCircle,
   FileText,
-  Shield,
   Camera,
   Image as ImageIcon,
   Sparkles,
@@ -18,6 +17,9 @@ import {
   Copy,
   ClipboardPaste,
   Wrench,
+  X,
+  ExternalLink,
+  Maximize2,
 } from "lucide-react";
 import { ModItem } from "../types";
 import { api } from "../lib/api";
@@ -26,6 +28,7 @@ interface ModCardProps {
   gameId: string;
   mod: ModItem;
   isActive: boolean;
+  currentCategory?: string;
   onToggleActive: () => void;
   onDelete: () => void;
   onRename: (newName: string) => void;
@@ -37,6 +40,7 @@ export const ModCard: React.FC<ModCardProps> = ({
   gameId,
   mod,
   isActive,
+  currentCategory,
   onToggleActive,
   onDelete,
   onRename,
@@ -49,6 +53,35 @@ export const ModCard: React.FC<ModCardProps> = ({
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [isLoadingImage, setIsLoadingImage] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
+  const [isUpdatingComponent, setIsUpdatingComponent] = useState<string | null>(null);
+  const [isUpdatingVariant, setIsUpdatingVariant] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Escuchar tecla Esc para cerrar el Lightbox
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isLightboxOpen) {
+        setIsLightboxOpen(false);
+      }
+    };
+    if (isLightboxOpen) {
+      window.addEventListener("keydown", handleKeyDown);
+    }
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isLightboxOpen]);
+
+  useEffect(() => {
+    setEditName(mod.name);
+  }, [mod.name]);
+
+  useEffect(() => {
+    if (isEditing && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    }
+  }, [isEditing]);
 
   const handleCopyName = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -85,11 +118,28 @@ export const ModCard: React.FC<ModCardProps> = ({
     };
   }, [mod.preview_image]);
 
-  const handleSaveRename = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (editName.trim() && editName !== mod.name) {
-      onRename(editName.trim());
+  const handleStartRename = (e?: React.MouseEvent) => {
+    if (e) {
+      e.stopPropagation();
+      e.preventDefault();
     }
+    setShowMenu(false);
+    setEditName(mod.name);
+    setIsEditing(true);
+  };
+
+  const handleSaveRename = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = editName.trim();
+    if (trimmed && trimmed !== mod.name) {
+      onRename(trimmed);
+    }
+    setIsEditing(false);
+  };
+
+  const handleCancelRename = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setEditName(mod.name);
     setIsEditing(false);
   };
 
@@ -168,6 +218,33 @@ export const ModCard: React.FC<ModCardProps> = ({
     }
   };
 
+  const handleToggleComponent = async (componentId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setIsUpdatingComponent(componentId);
+    try {
+      await api.toggleModComponent(gameId, mod.category, mod.name, componentId);
+      if (onModUpdated) onModUpdated();
+    } catch (err) {
+      console.error("Error al alternar componente:", err);
+    } finally {
+      setIsUpdatingComponent(null);
+    }
+  };
+
+  const handleSelectVariant = async (variantId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (variantId === mod.active_variant_id) return;
+    setIsUpdatingVariant(true);
+    try {
+      await api.setModVariant(gameId, mod.category, mod.name, variantId);
+      if (onModUpdated) onModUpdated();
+    } catch (err) {
+      console.error("Error al cambiar variante:", err);
+    } finally {
+      setIsUpdatingVariant(false);
+    }
+  };
+
   const sizeMb = (mod.size_bytes / (1024 * 1024)).toFixed(1);
 
   // Helper para icono de categoría cuando no hay imagen
@@ -205,11 +282,23 @@ export const ModCard: React.FC<ModCardProps> = ({
             <span className="text-[10px] text-gray-500">Cargando imagen...</span>
           </div>
         ) : imageDataUrl ? (
-          <img
-            src={imageDataUrl}
-            alt={mod.name}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-          />
+          <div
+            onClick={() => setIsLightboxOpen(true)}
+            className="w-full h-full cursor-zoom-in relative group/cover"
+            title="Clic para ver en pantalla completa"
+          >
+            <img
+              src={imageDataUrl}
+              alt={mod.name}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            />
+            <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/cover:opacity-100 transition-opacity flex items-center justify-center">
+              <span className="p-1.5 px-2.5 rounded-lg bg-black/80 text-white/90 backdrop-blur-md border border-white/15 shadow-xl flex items-center gap-1.5 text-xs font-semibold">
+                <Maximize2 className="w-3.5 h-3.5 text-[#d4b26f]" />
+                Ver Completo
+              </span>
+            </div>
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center gap-1.5 p-4 text-center select-none">
             <div className="w-12 h-12 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center shadow-inner">
@@ -238,45 +327,67 @@ export const ModCard: React.FC<ModCardProps> = ({
             <Camera className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
 
-        {/* Category Pill Overlaid at top-left of image */}
-        <span className="absolute top-2.5 left-2.5 text-[10px] font-bold px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[#d4b26f] uppercase tracking-wider border border-white/10 shadow-sm">
-          {mod.category}
-        </span>
-
-        {/* Status badges overlaid top-right */}
-        <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-          {isActive && (
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/90 text-black flex items-center gap-1 shadow-md">
-              <Check className="w-3 h-3 stroke-[3]" />
-              ACTIVO
+      {/* Top Header Bar Overlay: Positioned outside the overflow-hidden container so dropdown can float freely! */}
+      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-20 pointer-events-none">
+        {/* Category Pill Overlaid at top-left */}
+        <div className="min-w-0 pointer-events-auto flex items-center gap-1 flex-wrap">
+          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-[#d4b26f] uppercase tracking-wider border border-white/10 shadow-sm whitespace-nowrap">
+            {mod.category}
+          </span>
+          {mod.components && mod.components.some((c) => c.category !== mod.category) && (
+            <span
+              title={`Pack modular: contiene componentes de ${[mod.category, ...mod.components.map((c) => c.category).filter((c) => c !== mod.category)].join(", ")}`}
+              className="text-[9px] font-bold px-2 py-0.5 rounded-md bg-purple-600/80 backdrop-blur-md text-white uppercase tracking-wider border border-purple-400/30 shadow-sm whitespace-nowrap flex items-center gap-1"
+            >
+              <Layers className="w-2.5 h-2.5" />
+              {currentCategory && currentCategory !== "ALL" && currentCategory !== mod.category
+                ? `VINCULADO (${mod.category})`
+                : "PACK MODULAR"}
             </span>
           )}
+        </div>
 
-          {mod.is_adopted && (
-            <span
-              title="Mod adoptado de archivos preexistentes en el juego"
-              className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/80 text-black flex items-center gap-1 shadow-md"
-            >
-              <Shield className="w-3 h-3" />
-              ADOPTADO
+        {/* Status badges and action buttons top-right */}
+        <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+          {isActive && (
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500 text-black flex items-center gap-1 shadow-md">
+              <Check className="w-3 h-3 stroke-[3]" />
+              ACTIVO
             </span>
           )}
 
           {mod.is_orphaned && (
             <span
               title="Los archivos en disco no fueron encontrados"
-              className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/90 text-white flex items-center gap-1 shadow-md"
+              className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-500 text-white flex items-center gap-0.5 shadow-md"
             >
               <AlertCircle className="w-3 h-3" />
               HUÉRFANO
             </span>
           )}
 
+          {/* Botón directo de Eliminar en la tarjeta */}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowDeleteConfirm(true);
+            }}
+            title="Eliminar mod de la biblioteca"
+            className="p-1.5 rounded-lg bg-black/80 hover:bg-rose-950 text-gray-400 hover:text-rose-400 border border-white/10 hover:border-rose-500/40 backdrop-blur-md transition-colors cursor-pointer shadow-sm"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Menú de 3 puntos */}
           <div className="relative">
             <button
-              onClick={() => setShowMenu(!showMenu)}
-              className="p-1 rounded-lg bg-black/70 hover:bg-black/90 text-gray-300 hover:text-white border border-white/10 backdrop-blur-md transition-colors cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowMenu(!showMenu);
+              }}
+              className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-gray-300 hover:text-white border border-white/10 backdrop-blur-md transition-colors cursor-pointer shadow-sm"
             >
               <MoreVertical className="w-3.5 h-3.5" />
             </button>
@@ -284,7 +395,7 @@ export const ModCard: React.FC<ModCardProps> = ({
             {showMenu && (
               <div
                 onMouseLeave={() => setShowMenu(false)}
-                className="absolute right-0 top-full mt-1 w-52 bg-[#1c1e2d] border border-white/10 rounded-xl shadow-2xl py-1 z-30 animate-fade-in"
+                className="absolute right-0 top-full mt-1.5 w-52 bg-[#1c1e2d] border border-white/15 rounded-xl shadow-2xl py-1 z-50 animate-fade-in"
               >
                 <button
                   onClick={handlePasteImageFromClipboard}
@@ -348,10 +459,7 @@ export const ModCard: React.FC<ModCardProps> = ({
                 </button>
 
                 <button
-                  onClick={() => {
-                    setShowMenu(false);
-                    setIsEditing(true);
-                  }}
+                  onClick={handleStartRename}
                   className="w-full text-left px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
@@ -361,12 +469,26 @@ export const ModCard: React.FC<ModCardProps> = ({
                 <button
                   onClick={() => {
                     setShowMenu(false);
-                    onDelete();
+                    const url = api.getNexusModsUrl(gameId, undefined, mod.name);
+                    api.openExternalUrl(url);
                   }}
-                  className="w-full text-left px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 flex items-center gap-2 cursor-pointer"
+                  className="w-full text-left px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#da8129]" />
+                  <span>Buscar en Nexus Mods</span>
+                </button>
+
+                <div className="my-1 border-t border-white/5" />
+
+                <button
+                  onClick={() => {
+                    setShowMenu(false);
+                    setShowDeleteConfirm(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs text-rose-400 hover:bg-rose-500/15 flex items-center gap-2 cursor-pointer font-semibold"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Eliminar</span>
+                  <span>Eliminar Mod</span>
                 </button>
               </div>
             )}
@@ -379,39 +501,68 @@ export const ModCard: React.FC<ModCardProps> = ({
         {/* Mod Title */}
         <div className="mb-3">
           {isEditing ? (
-            <form onSubmit={handleSaveRename} className="flex gap-2">
+            <form onSubmit={handleSaveRename} className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
               <input
+                ref={inputRef}
                 type="text"
-                autoFocus
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                onBlur={handleSaveRename}
-                className="w-full px-2 py-1 text-xs bg-black/40 border border-[#d4b26f] rounded text-white outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    handleCancelRename();
+                  }
+                }}
+                className="w-full px-2.5 py-1 text-xs bg-black/60 border border-[#d4b26f] rounded-lg text-white outline-none font-semibold focus:ring-1 focus:ring-[#d4b26f]"
               />
+              <button
+                type="submit"
+                title="Guardar nombre (Enter)"
+                className="p-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black transition-colors cursor-pointer shrink-0 shadow-sm"
+              >
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelRename}
+                title="Cancelar (Esc)"
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </form>
           ) : (
-            <div className="flex items-center justify-between gap-1.5 group/title">
+            <div className="flex items-start justify-between gap-1.5 group/title">
               <h3
-                className="text-sm font-bold text-gray-100 line-clamp-1 group-hover:text-white transition-colors select-text cursor-text flex-1"
-                title={mod.name}
+                onDoubleClick={handleStartRename}
+                className="text-sm font-bold text-gray-100 line-clamp-2 group-hover:text-white transition-colors select-text cursor-pointer flex-1 leading-snug"
+                title={`${mod.name} (Doble clic para renombrar)`}
               >
                 {mod.name}
               </h3>
-              <button
-                onClick={handleCopyName}
-                title={copied ? "¡Nombre copiado!" : "Copiar nombre del mod"}
-                className={`p-1 rounded-md transition-all cursor-pointer shrink-0 ${
-                  copied
-                    ? "bg-emerald-500/20 text-emerald-400 opacity-100"
-                    : "opacity-0 group-hover/title:opacity-100 hover:bg-white/[0.08] text-gray-400 hover:text-gray-200"
-                }`}
-              >
-                {copied ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+              <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover/title:opacity-100 transition-opacity">
+                <button
+                  onClick={handleStartRename}
+                  title="Renombrar mod"
+                  className="p-1 rounded-md hover:bg-white/[0.08] text-gray-400 hover:text-[#d4b26f] transition-all cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={handleCopyName}
+                  title={copied ? "¡Nombre copiado!" : "Copiar nombre del mod"}
+                  className={`p-1 rounded-md transition-all cursor-pointer ${
+                    copied
+                      ? "bg-emerald-500/20 text-emerald-400 !opacity-100"
+                      : "hover:bg-white/[0.08] text-gray-400 hover:text-gray-200"
+                  }`}
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
           )}
 
-          <div className="flex items-center gap-3 mt-1.5 text-[11px] text-gray-400">
+          <div className="flex items-center gap-2 mt-1.5 text-[11px] text-gray-400 flex-wrap">
             <span className="flex items-center gap-1">
               <FileText className="w-3 h-3 text-gray-500" />
               {mod.files.length} {mod.files.length === 1 ? "archivo" : "archivos"}
@@ -420,7 +571,90 @@ export const ModCard: React.FC<ModCardProps> = ({
           </div>
         </div>
 
-        {/* Action Button */}
+        {/* Selector de Variantes (FOMOD-Lite) si el mod incluye opciones como Con Falda / Sin Falda */}
+        {mod.variants && mod.variants.length > 0 && (
+          <div className="mb-3 p-2.5 rounded-xl bg-white/[0.03] border border-white/5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400 mb-1.5">
+              <span className="flex items-center gap-1 text-[#d4b26f]">
+                <Sparkles className="w-3 h-3" /> Variante (FOMOD-Lite)
+              </span>
+              {isUpdatingVariant && (
+                <span className="text-[10px] text-amber-400 animate-pulse font-normal">Aplicando...</span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {mod.variants.map((v) => {
+                const isCurrent = (mod.active_variant_id || mod.variants?.[0]?.id) === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    onClick={(e) => handleSelectVariant(v.id, e)}
+                    disabled={isUpdatingVariant}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-medium transition-all cursor-pointer flex items-center gap-1 ${
+                      isCurrent
+                        ? "bg-[#d4b26f] text-black font-bold shadow-sm ring-1 ring-[#d4b26f]"
+                        : "bg-white/[0.05] text-gray-300 hover:bg-white/[0.1] hover:text-white border border-white/5"
+                    }`}
+                  >
+                    {isCurrent && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    {v.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Sub-componentes Modulares (ej: Traje + Armas Temáticas) */}
+        {mod.components && mod.components.length > 0 && (
+          <div className="mb-3 space-y-1.5 p-2.5 rounded-xl bg-white/[0.03] border border-white/5">
+            <div className="text-[11px] font-semibold text-gray-400 flex items-center justify-between mb-1">
+              <span className="flex items-center gap-1 text-cyan-400">
+                <Layers className="w-3 h-3" /> Componentes del Pack
+              </span>
+              <span className="text-[10px] text-gray-500 font-medium">
+                {mod.components.filter((c) => c.is_active).length}/{mod.components.length} activos
+              </span>
+            </div>
+            {mod.components.map((comp) => {
+              const isCompLoading = isUpdatingComponent === comp.id;
+              return (
+                <button
+                  key={comp.id}
+                  onClick={(e) => handleToggleComponent(comp.id, e)}
+                  disabled={isCompLoading}
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-all cursor-pointer border ${
+                    comp.is_active
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
+                      : "bg-black/30 border-white/5 text-gray-400 hover:text-gray-200 hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {comp.category.toLowerCase().includes("weapon") ? (
+                      <Sword className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    ) : (
+                      <User className="w-3.5 h-3.5 text-[#d4b26f] shrink-0" />
+                    )}
+                    <span className="truncate font-medium">{comp.name}</span>
+                  </div>
+                  <div className="shrink-0 flex items-center ml-2">
+                    {isCompLoading ? (
+                      <span className="text-[10px] text-gray-500 animate-pulse">...</span>
+                    ) : comp.is_active ? (
+                      <span className="p-0.5 rounded bg-emerald-500 text-black">
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    ) : (
+                      <span className="w-3.5 h-3.5 rounded border border-gray-600 bg-black/40" />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Master Action Button */}
         {mod.is_orphaned ? (
           <button
             onClick={onRepair}
@@ -439,10 +673,114 @@ export const ModCard: React.FC<ModCardProps> = ({
             }`}
           >
             <Power className={`w-3.5 h-3.5 ${isActive ? "stroke-[2.5]" : ""}`} />
-            <span>{isActive ? "Desactivar" : "Activar"}</span>
+            <span>
+              {isActive
+                ? currentCategory && currentCategory !== "ALL" && currentCategory !== mod.category
+                  ? "Desactivar Pieza Vinculada"
+                  : mod.components && mod.components.length > 0
+                  ? "Desactivar Pack Completo"
+                  : "Desactivar"
+                : currentCategory && currentCategory !== "ALL" && currentCategory !== mod.category
+                ? "Activar Pieza Vinculada"
+                : mod.components && mod.components.length > 0
+                ? "Activar Pack Completo"
+                : "Activar"}
+            </span>
           </button>
         )}
       </div>
+
+      {/* Fullscreen Lightbox Modal */}
+      {isLightboxOpen && imageDataUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-4 animate-fade-in"
+          onClick={() => setIsLightboxOpen(false)}
+        >
+          <div
+            className="relative max-w-5xl max-h-[92vh] flex flex-col items-center bg-[#13151f] border border-white/10 rounded-2xl shadow-2xl p-4 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Lightbox Header */}
+            <div className="w-full flex items-center justify-between pb-3 border-b border-white/5 mb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-[#d4b26f] text-black shrink-0">
+                  {mod.category}
+                </span>
+                <h4 className="text-sm font-bold text-gray-100 truncate">{mod.name}</h4>
+              </div>
+              <button
+                onClick={() => setIsLightboxOpen(false)}
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors cursor-pointer shrink-0 ml-4"
+                title="Cerrar (Esc)"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* High-res Image */}
+            <div className="flex-1 flex items-center justify-center overflow-hidden max-h-[75vh]">
+              <img
+                src={imageDataUrl}
+                alt={mod.name}
+                className="max-h-[75vh] w-auto object-contain rounded-xl shadow-2xl border border-white/5"
+              />
+            </div>
+
+            {/* Lightbox Footer */}
+            <div className="w-full flex items-center justify-between pt-3 border-t border-white/5 mt-3 text-xs text-gray-400">
+              <span>{mod.files.length} archivos • {sizeMb} MB</span>
+              <span className="text-gray-500">
+                Presiona <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-gray-300 font-mono">Esc</kbd> para cerrar
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmación de Eliminación */}
+      {showDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={() => setShowDeleteConfirm(false)}
+        >
+          <div
+            className="bg-[#161824] border border-white/15 rounded-2xl max-w-sm w-full p-5 shadow-2xl flex flex-col gap-3 animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">¿Eliminar Mod de la Biblioteca?</h3>
+                <p className="text-[11px] text-gray-400">Esta acción retirará los archivos de tu catálogo.</p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-black/40 border border-white/5 text-xs text-gray-300">
+              ¿Estás seguro de que deseas eliminar <strong className="text-white">"{mod.name}"</strong>?
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 mt-1">
+              <button
+                onClick={() => setShowDeleteConfirm(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-gray-300 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => {
+                  setShowDeleteConfirm(false);
+                  onDelete();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white shadow-lg shadow-rose-950/40 transition-colors cursor-pointer"
+              >
+                Sí, Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
