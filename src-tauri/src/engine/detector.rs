@@ -273,6 +273,38 @@ impl ModDetector {
             return;
         }
 
+        // Verificar si es un plugin o fix de motor (ej: Automata-LodMod)
+        let is_plugin = entries.iter().any(|(_norm, fn_low)| {
+            let l = fn_low.to_lowercase();
+            l.contains("lodmod") || l == "xinput1_4.dll" || l == "dinput8.dll" || l.ends_with(".asi")
+        });
+
+        if is_plugin {
+            *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let l = filename.to_lowercase();
+                if l.contains("lodmod")
+                    || l == "xinput1_4.dll"
+                    || l == "dinput8.dll"
+                    || l.ends_with(".asi")
+                    || l.ends_with(".dll")
+                    || l.ends_with(".ini")
+                {
+                    let target_name = if l == "xinput1_4.dll" {
+                        "dinput8.dll".to_string()
+                    } else {
+                        filename.clone()
+                    };
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: target_name.clone(),
+                        file_name: target_name,
+                    });
+                }
+            }
+            return;
+        }
+
         // Inspeccionar archivos de personajes, armas y texturas
         for (norm, filename) in entries {
             let l = filename.to_lowercase();

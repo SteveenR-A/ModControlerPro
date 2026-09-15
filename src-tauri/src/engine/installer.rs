@@ -121,6 +121,13 @@ impl ModInstaller {
                 let tex_target = game_dir.join("SK_Res").join("inject").join("textures").join("NieRAutomata.exe").join(mod_name);
                 fs::create_dir_all(&tex_target)?;
                 copied_count = Self::copy_mod_files(&source_dir, &tex_target, "*.dds", &mut vortex_link_detected)?;
+            } else if category == "Plugins" {
+                copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
+                let old_xinput = game_dir.join("xinput1_4.dll");
+                let new_dinput = game_dir.join("dinput8.dll");
+                if old_xinput.exists() {
+                    let _ = fs::rename(&old_xinput, &new_dinput);
+                }
             } else if category == "ReShade" {
                 copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
 
@@ -266,6 +273,27 @@ impl ModInstaller {
                     }
                     let _ = fs::remove_dir_all(&mod_tex_dir);
                 }
+            } else if category == "Plugins" {
+                if let Some(item) = mod_item {
+                    for f in &item.files {
+                        let target = game_dir.join(f);
+                        if target.exists() && fs::remove_file(&target).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+                let old_xinput = game_dir.join("xinput1_4.dll");
+                if old_xinput.exists() && fs::remove_file(&old_xinput).is_ok() {
+                    count += 1;
+                }
+                let dinput = game_dir.join("dinput8.dll");
+                if dinput.exists() && fs::remove_file(&dinput).is_ok() {
+                    count += 1;
+                }
+                let lod_ini = game_dir.join("LodMod.ini");
+                if lod_ini.exists() && fs::remove_file(&lod_ini).is_ok() {
+                    count += 1;
+                }
             } else if category == "ReShade" {
                 let reshade_ini = game_dir.join("ReShade.ini");
                 if reshade_ini.exists() {
@@ -347,6 +375,13 @@ impl ModInstaller {
                 count += Self::clean_glob_files(&data_pl, "pl020d.*")?;
             } else if category == "Weapon" && data_wp.exists() {
                 count += Self::clean_glob_files(&data_wp, "wp*.*")?;
+            } else if category == "Plugins" {
+                let p1 = game_dir.join("LodMod.ini");
+                let p2 = game_dir.join("xinput1_4.dll");
+                let p3 = game_dir.join("dinput8.dll");
+                if p1.exists() && fs::remove_file(&p1).is_ok() { count += 1; }
+                if p2.exists() && fs::remove_file(&p2).is_ok() { count += 1; }
+                if p3.exists() && fs::remove_file(&p3).is_ok() { count += 1; }
             } else if category == "ReShade" {
                 let reshade_ini = game_dir.join("ReShade.ini");
                 if reshade_ini.exists() {
@@ -393,6 +428,18 @@ impl ModInstaller {
             let sk_textures = game_dir.join("SK_Res").join("inject").join("textures").join("NieRAutomata.exe");
             if sk_textures.exists() {
                 let _ = fs::remove_dir_all(&sk_textures);
+            }
+            let lod_ini = game_dir.join("LodMod.ini");
+            if lod_ini.exists() && fs::remove_file(&lod_ini).is_ok() {
+                removed_count += 1;
+            }
+            let lod_dll = game_dir.join("xinput1_4.dll");
+            if lod_dll.exists() && fs::remove_file(&lod_dll).is_ok() {
+                removed_count += 1;
+            }
+            let lod_dll2 = game_dir.join("dinput8.dll");
+            if lod_dll2.exists() && fs::remove_file(&lod_dll2).is_ok() {
+                removed_count += 1;
             }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");

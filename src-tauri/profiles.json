@@ -82,11 +82,27 @@
         ],
         "primary_file": "",
         "slot_based": false
+      },
+      {
+        "id": "Plugins",
+        "label": "Plugins (LodMod)",
+        "target_dir": "",
+        "file_patterns": [
+          "LodMod.*",
+          "xinput1_4.dll",
+          "dinput8.dll",
+          "*.asi"
+        ],
+        "primary_file": "LodMod.ini",
+        "slot_based": false
       }
     ],
     "safe_reset_targets": [
       "data/pl/pl0*.*",
-      "data/wp/wp*.*"
+      "data/wp/wp*.*",
+      "LodMod.*",
+      "xinput1_4.dll",
+      "dinput8.dll"
     ],
     "supports_reshade": true,
     "supports_vortex_bridge": true,

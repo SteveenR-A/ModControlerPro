@@ -146,3 +146,20 @@ fn test_detect_fomod_lite_variants() {
     assert!(proposal.variants.len() >= 2);
 }
 
+#[test]
+fn test_detect_nier_lodmod_plugin() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "LodMod.ini".to_string(),
+        "xinput1_4.dll".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "Automata-LodMod-165-0-77-5-1735827200.zip");
+    assert_eq!(proposal.primary_category, "Plugins");
+    assert_eq!(proposal.file_mappings.len(), 2);
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "LodMod.ini");
+    assert_eq!(proposal.file_mappings[1].target_relative_path, "dinput8.dll");
+}
+

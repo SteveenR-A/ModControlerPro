@@ -106,6 +106,20 @@ impl GameStateManager {
                     active_slots.insert("Texture".to_string(), active_tex_names.join(", "));
                 }
             }
+
+            // Plugins (LodMod)
+            if let Some(plugin_mods) = catalog.categories.get("Plugins") {
+                let mut active_plugin_names = Vec::new();
+                for (name, item) in plugin_mods {
+                    if item.is_active {
+                        active_plugin_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_plugin_names.is_empty() {
+                    active_slots.insert("Plugins".to_string(), active_plugin_names.join(", "));
+                }
+            }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");
             let count = if mods_dir.exists() {

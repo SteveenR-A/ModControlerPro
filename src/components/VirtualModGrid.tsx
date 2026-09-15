@@ -45,20 +45,22 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
       const comp = mod.components?.find((c) => c.category === selectedCategory);
       if (comp) {
         const activeModInCat = activeSlots[selectedCategory];
+        if (!activeModInCat) return Boolean(comp.is_active);
+        const list = activeModInCat.split(", ").map((s) => s.trim());
         return Boolean(
           comp.is_active ||
-          activeModInCat === mod.name ||
-          (activeModInCat && activeModInCat.includes(mod.name)) ||
-          (activeModInCat && activeModInCat.includes(comp.name))
+          list.includes(mod.name) ||
+          list.includes(comp.name)
         );
       }
     }
 
     const activeModName = activeSlots[mod.category];
+    if (!activeModName) return Boolean(mod.is_active);
+    const list = activeModName.split(", ").map((s) => s.trim());
     return Boolean(
       mod.is_active ||
-      activeModName === mod.name ||
-      (activeModName && activeModName.includes(mod.name))
+      list.includes(mod.name)
     );
   };
 
@@ -90,8 +92,8 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 
       // 2. Orden alfabético A - Z natural
       return a.name.localeCompare(b.name, undefined, {
-        sensitivity: "base",
         numeric: true,
+        sensitivity: "base",
       });
     });
 
@@ -116,9 +118,10 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 
         if (!hasActiveMod[mod.category]) {
           const activeModInCat = activeSlots[mod.category];
+          const list = activeModInCat ? activeModInCat.split(", ").map((s) => s.trim()) : [];
           if (
             mod.is_active ||
-            (activeModInCat && activeModInCat.includes(mod.name))
+            list.includes(mod.name)
           ) {
             hasActiveMod[mod.category] = true;
           }
@@ -133,10 +136,11 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
 
             if (!hasActiveMod[comp.category]) {
               const activeModInCat = activeSlots[comp.category];
+              const list = activeModInCat ? activeModInCat.split(", ").map((s) => s.trim()) : [];
               if (
                 comp.is_active ||
-                (activeModInCat && activeModInCat.includes(mod.name)) ||
-                (activeModInCat && activeModInCat.includes(comp.name))
+                list.includes(mod.name) ||
+                list.includes(comp.name)
               ) {
                 hasActiveMod[comp.category] = true;
               }
