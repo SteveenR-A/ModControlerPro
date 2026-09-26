@@ -1,5 +1,115 @@
 [
   {
+    "id": "nier_replicant",
+    "name": "NieR Replicant ver.1.22474487139...",
+    "icon": "BookOpen",
+    "banner_color": "#7e9a9a",
+    "steam_app_id": 1113560,
+    "process_names": [
+      "NieR Replicant ver.1.22474487139.exe",
+      "NieRReplicant.exe",
+      "NieR Replicant.exe"
+    ],
+    "game_path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieR Replicant ver.1.22474487139",
+    "direct_executable": null,
+    "vortex_downloads": null,
+    "library_path": ".\\library\\nier_replicant",
+    "categories": [
+      {
+        "id": "Chr",
+        "label": "Personajes & Trajes",
+        "target_dir": "data/chr",
+        "file_patterns": [
+          "*.arc",
+          "*.dat",
+          "*.dtt",
+          "*.bxon",
+          "*.*"
+        ],
+        "primary_file": "",
+        "slot_based": false
+      },
+      {
+        "id": "Weapon",
+        "label": "Armas",
+        "target_dir": "data/wp",
+        "file_patterns": [
+          "wp*.*",
+          "*.arc"
+        ],
+        "primary_file": "",
+        "slot_based": false
+      },
+      {
+        "id": "Pl",
+        "label": "Animaciones (PL)",
+        "target_dir": "data/pl",
+        "file_patterns": [
+          "pl*.*"
+        ],
+        "primary_file": "",
+        "slot_based": false
+      },
+      {
+        "id": "Data",
+        "label": "Archivos Data (ARC)",
+        "target_dir": "data",
+        "file_patterns": [
+          "*.arc"
+        ],
+        "primary_file": "",
+        "slot_based": false
+      },
+      {
+        "id": "ReShade",
+        "label": "ReShade Presets",
+        "target_dir": "",
+        "file_patterns": [
+          "*.ini",
+          "*.fx"
+        ],
+        "primary_file": "ReShade.ini",
+        "slot_based": true
+      },
+      {
+        "id": "Texture",
+        "label": "HD Texturas (Special K)",
+        "target_dir": "SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe",
+        "file_patterns": [
+          "*.dds"
+        ],
+        "primary_file": "",
+        "slot_based": false
+      },
+      {
+        "id": "Plugins",
+        "label": "Plugins & Fixes (Special K)",
+        "target_dir": "",
+        "file_patterns": [
+          "dxgi.dll",
+          "dinput8.dll",
+          "*.asi",
+          "*.dll",
+          "*.ini"
+        ],
+        "primary_file": "dxgi.ini",
+        "slot_based": false
+      }
+    ],
+    "safe_reset_targets": [
+      "data/chr/*.*",
+      "data/pl/*.*",
+      "data/wp/*.*",
+      "SK_Res/inject/textures/NieR Replicant*/*.*",
+      "dxgi.dll",
+      "dinput8.dll",
+      "*.asi"
+    ],
+    "supports_reshade": true,
+    "supports_vortex_bridge": true,
+    "is_installed": false
+  },
+  {
     "id": "nier_automata",
     "name": "NieR: Automata",
     "icon": "Sword",
@@ -85,12 +195,15 @@
       },
       {
         "id": "Plugins",
-        "label": "Plugins (LodMod)",
+        "label": "Plugins (WAX / LodMod)",
         "target_dir": "",
         "file_patterns": [
           "LodMod.*",
+          "wax.*",
+          "wax/*.*",
           "xinput1_4.dll",
           "dinput8.dll",
+          "dxgi.dll",
           "*.asi"
         ],
         "primary_file": "LodMod.ini",
@@ -101,6 +214,8 @@
       "data/pl/pl0*.*",
       "data/wp/wp*.*",
       "LodMod.*",
+      "wax.*",
+      "wax/*.*",
       "xinput1_4.dll",
       "dinput8.dll"
     ],

@@ -404,6 +404,14 @@ pub async fn toggle_mod_component(
             } else {
                 game_dir.join("data").join("pl")
             }
+        } else if profile.id == "nier_replicant" {
+            if comp_cat == "Weapon" {
+                game_dir.join("data").join("wp")
+            } else if comp_cat == "Chr" {
+                game_dir.join("data").join("chr")
+            } else {
+                game_dir.join("data").join("pl")
+            }
         } else {
             let cat_info = profile.categories.iter().find(|c| c.id == comp_cat);
             let sub = cat_info.map(|c| c.target_dir.clone()).unwrap_or_default();
@@ -483,6 +491,14 @@ pub async fn set_mod_variant(
             let target_dir = if profile.id == "nier_automata" {
                 if category == "Weapon" {
                     game_dir.join("data").join("wp")
+                } else {
+                    game_dir.join("data").join("pl")
+                }
+            } else if profile.id == "nier_replicant" {
+                if category == "Weapon" {
+                    game_dir.join("data").join("wp")
+                } else if category == "Chr" {
+                    game_dir.join("data").join("chr")
                 } else {
                     game_dir.join("data").join("pl")
                 }

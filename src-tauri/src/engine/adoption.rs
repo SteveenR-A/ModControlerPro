@@ -64,6 +64,20 @@ impl AdoptionEngine {
             if data_wp.exists() {
                 Self::scan_nier_data_wp(&data_wp, &managed_files, &mut groups);
             }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            let data_wp = game_dir.join("data").join("wp");
+            let data_pl = game_dir.join("data").join("pl");
+
+            if data_chr.exists() {
+                Self::scan_loose_directory(&data_chr, "Chr", &managed_files, &mut groups, &game_dir);
+            }
+            if data_wp.exists() {
+                Self::scan_loose_directory(&data_wp, "Weapon", &managed_files, &mut groups, &game_dir);
+            }
+            if data_pl.exists() {
+                Self::scan_loose_directory(&data_pl, "Pl", &managed_files, &mut groups, &game_dir);
+            }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");
             if mods_dir.exists() {

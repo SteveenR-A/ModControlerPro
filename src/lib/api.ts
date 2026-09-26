@@ -247,6 +247,7 @@ export const api = {
   getNexusModsUrl: (gameId?: string, gameName?: string, searchQuery?: string): string => {
     const gameSlugs: Record<string, string> = {
       nier_automata: "nierautomata",
+      nier_replicant: "nierreplicant",
       silksong: "hollowknight",
       hollow_knight: "hollowknight",
       elden_ring: "eldenring",

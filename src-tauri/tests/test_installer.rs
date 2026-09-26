@@ -128,3 +128,68 @@ fn test_nier_slot_directory_collision_recovery() {
     assert_eq!(fs::read(&installed_dat).unwrap(), b"YURIE DAT");
     assert_eq!(fs::read(&installed_dtt).unwrap(), b"YURIE DTT");
 }
+
+#[test]
+fn test_replicant_installer_activation_and_safe_reset() {
+    let temp_root = tempdir().unwrap();
+    let root_path = temp_root.path();
+
+    let fake_game_dir = root_path.join("NieR Replicant ver.1.22474487139");
+    let fake_library_dir = root_path.join("library").join("nier_replicant");
+
+    // Simular estructura de juego
+    let data_chr = fake_game_dir.join("data").join("chr");
+    let data_wp = fake_game_dir.join("data").join("wp");
+    let data_dir = fake_game_dir.join("data");
+    fs::create_dir_all(&data_chr).unwrap();
+    fs::create_dir_all(&data_wp).unwrap();
+
+    // Archivo oficial del juego que NUNCA debe ser eliminado por el Safe Reset
+    let official_arc = data_dir.join("common.arc");
+    File::create(&official_arc).unwrap().write_all(b"OFFICIAL BASE ARC ARCHIVE").unwrap();
+
+    // Simular mod en biblioteca (Papa Nier)
+    let mod_papanier_dir = fake_library_dir.join("Chr").join("Papa Nier");
+    fs::create_dir_all(&mod_papanier_dir).unwrap();
+    File::create(mod_papanier_dir.join("chr0000.arc")).unwrap().write_all(b"PAPANIER ARC").unwrap();
+
+    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_replicant").unwrap();
+    profile.game_path = fake_game_dir.to_string_lossy().to_string();
+    profile.library_path = fake_library_dir.to_string_lossy().to_string();
+
+    let mut catalog = GameCatalog::default();
+    catalog.add_or_update(ModItem {
+        name: "Papa Nier".to_string(),
+        category: "Chr".to_string(),
+        files: vec!["chr0000.arc".to_string()],
+        source_archive: None,
+        path: mod_papanier_dir.to_string_lossy().to_string(),
+        is_active: false,
+        is_orphaned: false,
+        size_bytes: 500,
+        is_adopted: false,
+        quarantine_path: None,
+        preview_image: None,
+        ..Default::default()
+    });
+
+    // 1. Activar Mod
+    let res = ModInstaller::activate_mod(&profile, &catalog, "Chr", "Papa Nier").unwrap();
+    assert!(res.success);
+    assert_eq!(res.files_affected, 1);
+    assert!(data_chr.join("chr0000.arc").exists());
+    assert_eq!(fs::read(data_chr.join("chr0000.arc")).unwrap(), b"PAPANIER ARC");
+
+    // 2. Safe Vanilla Reset
+    let reset_res = ModInstaller::safe_vanilla_reset(&profile).unwrap();
+    assert!(reset_res.success);
+    assert_eq!(reset_res.files_affected, 1);
+
+    // Comprobar que los archivos de mod inyectados se retiraron
+    assert!(!data_chr.join("chr0000.arc").exists());
+
+    // Comprobar que el archivo oficial .arc SIGUE 100% INTACTO
+    assert!(official_arc.exists());
+    assert_eq!(fs::read(&official_arc).unwrap(), b"OFFICIAL BASE ARC ARCHIVE");
+}
+

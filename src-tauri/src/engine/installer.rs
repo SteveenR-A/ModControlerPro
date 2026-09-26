@@ -128,6 +128,12 @@ impl ModInstaller {
                 if old_xinput.exists() {
                     let _ = fs::rename(&old_xinput, &new_dinput);
                 }
+                // Si el plugin es WAX (wax.dll) y no existe dxgi.dll, generar el hook dxgi.dll para cargar automáticamente
+                let wax_dll = game_dir.join("wax.dll");
+                let dxgi_dll = game_dir.join("dxgi.dll");
+                if wax_dll.exists() && !dxgi_dll.exists() {
+                    let _ = fs::copy(&wax_dll, &dxgi_dll);
+                }
             } else if category == "ReShade" {
                 copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
 
@@ -194,6 +200,130 @@ impl ModInstaller {
                         preset_ini_name, preset_ini_name
                     );
                     let _ = fs::write(&reshade_ini, default_ini);
+                }
+            }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            let data_wp = game_dir.join("data").join("wp");
+            let data_pl = game_dir.join("data").join("pl");
+            let data_root = game_dir.join("data");
+
+            if category == "Chr" {
+                fs::create_dir_all(&data_chr)?;
+                copied_count = Self::copy_mod_files(&source_dir, &data_chr, "*.*", &mut vortex_link_detected)?;
+            } else if category == "Weapon" {
+                fs::create_dir_all(&data_wp)?;
+                copied_count = Self::copy_mod_files(&source_dir, &data_wp, "*.*", &mut vortex_link_detected)?;
+            } else if category == "Pl" {
+                fs::create_dir_all(&data_pl)?;
+                copied_count = Self::copy_mod_files(&source_dir, &data_pl, "*.*", &mut vortex_link_detected)?;
+            } else if category == "Data" {
+                fs::create_dir_all(&data_root)?;
+                copied_count = Self::copy_mod_files(&source_dir, &data_root, "*.arc", &mut vortex_link_detected)?;
+            } else if category == "Texture" {
+                let tex_target = game_dir
+                    .join("SK_Res")
+                    .join("inject")
+                    .join("textures")
+                    .join("NieR Replicant ver.1.22474487139.exe")
+                    .join(mod_name);
+                fs::create_dir_all(&tex_target)?;
+                copied_count = Self::copy_mod_files(&source_dir, &tex_target, "*.dds", &mut vortex_link_detected)?;
+            } else if category == "Plugins" {
+                copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
+            } else if category == "ReShade" {
+                copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
+
+                let mut preset_ini_name = String::new();
+                for f in &mod_item.files {
+                    let f_low = f.to_lowercase();
+                    if f_low.ends_with(".ini") && !f_low.eq("reshade.ini") {
+                        preset_ini_name = f.clone();
+                        break;
+                    }
+                }
+                if preset_ini_name.is_empty() {
+                    if let Ok(entries) = fs::read_dir(&source_dir) {
+                        for e in entries.flatten() {
+                            let path = e.path();
+                            if path.is_file() {
+                                if let Some(ext) = path.extension() {
+                                    if ext.eq_ignore_ascii_case("ini") {
+                                        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                                        if !name.eq_ignore_ascii_case("reshade.ini") {
+                                            preset_ini_name = name.to_string();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if preset_ini_name.is_empty() {
+                    preset_ini_name = format!("{}.ini", mod_name);
+                }
+
+                let reshade_ini = game_dir.join("ReShade.ini");
+                let preset_line = format!("CurrentPresetPath=.\\{}", preset_ini_name);
+                let preset_alt = format!("PresetPath=.\\{}", preset_ini_name);
+
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines: Vec<String> = Vec::new();
+                        let mut has_preset = false;
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") {
+                                new_lines.push(preset_line.clone());
+                                has_preset = true;
+                            } else if trimmed.starts_with("PresetPath=") {
+                                new_lines.push(preset_alt.clone());
+                                has_preset = true;
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        if !has_preset {
+                            new_lines.push(preset_line);
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                    }
+                } else {
+                    let default_ini = format!(
+                        "[GENERAL]\r\nCurrentPresetPath=.\\{}\r\nPresetPath=.\\{}\r\nNoReloadOnInit=1\r\nEffectSearchPaths=.\\reshade-shaders\\Shaders\r\nTextureSearchPaths=.\\reshade-shaders\\Textures\r\n",
+                        preset_ini_name, preset_ini_name
+                    );
+                    let _ = fs::write(&reshade_ini, default_ini);
+                }
+            } else {
+                let cat_info = profile.categories.iter().find(|c| c.id == category);
+                let target_sub = cat_info.map(|c| c.target_dir.clone()).unwrap_or_default();
+                let target_dir = if target_sub.is_empty() { game_dir.clone() } else { game_dir.join(target_sub) };
+                fs::create_dir_all(&target_dir)?;
+                copied_count = Self::copy_mod_files(&source_dir, &target_dir, "*.*", &mut vortex_link_detected)?;
+            }
+
+            // Si el mod incluye armas integradas en sus componentes y no estamos en la categoría Weapon
+            if category != "Weapon" && mod_item.components.iter().any(|c| c.category == "Weapon") {
+                fs::create_dir_all(&data_wp)?;
+                let _ = Self::copy_mod_files(&source_dir, &data_wp, "wp*", &mut vortex_link_detected);
+            }
+
+            // Si el mod tiene variantes y hay una activa, sobreescribir con los archivos de dicha variante
+            if let Some(ref var_id) = mod_item.active_variant_id {
+                if let Some(var) = mod_item.variants.iter().find(|v| &v.id == var_id) {
+                    let var_dir = source_dir.join(&var.name);
+                    if var_dir.exists() {
+                        let target_dir = match category {
+                            "Chr" => &data_chr,
+                            "Weapon" => &data_wp,
+                            "Pl" => &data_pl,
+                            "Data" => &data_root,
+                            _ => &game_dir,
+                        };
+                        let _ = Self::copy_mod_files(&var_dir, target_dir, "*.*", &mut vortex_link_detected);
+                    }
                 }
             }
         } else if profile.id == "black_myth_wukong" {
@@ -294,6 +424,14 @@ impl ModInstaller {
                 if lod_ini.exists() && fs::remove_file(&lod_ini).is_ok() {
                     count += 1;
                 }
+                let wax_dll = game_dir.join("wax.dll");
+                if wax_dll.exists() && fs::remove_file(&wax_dll).is_ok() {
+                    count += 1;
+                }
+                let wax_dir = game_dir.join("wax");
+                if wax_dir.exists() && fs::remove_dir_all(&wax_dir).is_ok() {
+                    count += 1;
+                }
             } else if category == "ReShade" {
                 let reshade_ini = game_dir.join("ReShade.ini");
                 if reshade_ini.exists() {
@@ -325,6 +463,59 @@ impl ModInstaller {
                     }
                 }
                 return Self::deactivate_category(profile, category);
+            }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            let data_wp = game_dir.join("data").join("wp");
+            let data_pl = game_dir.join("data").join("pl");
+            let data_root = game_dir.join("data");
+            let sk_textures = game_dir
+                .join("SK_Res")
+                .join("inject")
+                .join("textures")
+                .join("NieR Replicant ver.1.22474487139.exe");
+
+            if category == "Texture" {
+                let mod_tex_dir = sk_textures.join(mod_name);
+                if mod_tex_dir.exists() {
+                    if let Ok(entries) = fs::read_dir(&mod_tex_dir) {
+                        count = entries.flatten().count();
+                    }
+                    let _ = fs::remove_dir_all(&mod_tex_dir);
+                }
+            } else if category == "ReShade" {
+                let reshade_ini = game_dir.join("ReShade.ini");
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines: Vec<String> = Vec::new();
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                                new_lines.push("CurrentPresetPath=".to_string());
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                        count += 1;
+                    }
+                }
+            } else {
+                let target_dir = match category {
+                    "Chr" => data_chr,
+                    "Weapon" => data_wp,
+                    "Pl" => data_pl,
+                    "Data" => data_root,
+                    _ => game_dir.clone(),
+                };
+                if let Some(item) = mod_item {
+                    for f in &item.files {
+                        let target = target_dir.join(f);
+                        if target.exists() && fs::remove_file(&target).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
             }
         } else {
             if let Some(item) = mod_item {
@@ -400,6 +591,35 @@ impl ModInstaller {
                     }
                 }
             }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            let data_wp = game_dir.join("data").join("wp");
+            let data_pl = game_dir.join("data").join("pl");
+
+            if category == "Chr" && data_chr.exists() {
+                count += Self::clean_glob_files(&data_chr, "*.*")?;
+            } else if category == "Weapon" && data_wp.exists() {
+                count += Self::clean_glob_files(&data_wp, "*.*")?;
+            } else if category == "Pl" && data_pl.exists() {
+                count += Self::clean_glob_files(&data_pl, "*.*")?;
+            } else if category == "ReShade" {
+                let reshade_ini = game_dir.join("ReShade.ini");
+                if reshade_ini.exists() {
+                    if let Ok(content) = fs::read_to_string(&reshade_ini) {
+                        let mut new_lines = Vec::new();
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                                new_lines.push("CurrentPresetPath=".to_string());
+                            } else {
+                                new_lines.push(line.to_string());
+                            }
+                        }
+                        let _ = fs::write(&reshade_ini, new_lines.join("\r\n"));
+                        count += 1;
+                    }
+                }
+            }
         }
 
         Ok(InstallResult {
@@ -439,6 +659,39 @@ impl ModInstaller {
             }
             let lod_dll2 = game_dir.join("dinput8.dll");
             if lod_dll2.exists() && fs::remove_file(&lod_dll2).is_ok() {
+                removed_count += 1;
+            }
+            let wax_dll = game_dir.join("wax.dll");
+            if wax_dll.exists() && fs::remove_file(&wax_dll).is_ok() {
+                removed_count += 1;
+            }
+            let wax_dir = game_dir.join("wax");
+            if wax_dir.exists() && fs::remove_dir_all(&wax_dir).is_ok() {
+                removed_count += 1;
+            }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            if data_chr.exists() {
+                removed_count += Self::clean_glob_files(&data_chr, "*.*")?;
+            }
+            let data_pl = game_dir.join("data").join("pl");
+            if data_pl.exists() {
+                removed_count += Self::clean_glob_files(&data_pl, "*.*")?;
+            }
+            let data_wp = game_dir.join("data").join("wp");
+            if data_wp.exists() {
+                removed_count += Self::clean_glob_files(&data_wp, "*.*")?;
+            }
+            let sk_textures = game_dir.join("SK_Res").join("inject").join("textures");
+            if sk_textures.exists() {
+                let _ = fs::remove_dir_all(&sk_textures);
+            }
+            let dxgi = game_dir.join("dxgi.dll");
+            if dxgi.exists() && fs::remove_file(&dxgi).is_ok() {
+                removed_count += 1;
+            }
+            let dinput = game_dir.join("dinput8.dll");
+            if dinput.exists() && fs::remove_file(&dinput).is_ok() {
                 removed_count += 1;
             }
         } else if profile.id == "black_myth_wukong" {

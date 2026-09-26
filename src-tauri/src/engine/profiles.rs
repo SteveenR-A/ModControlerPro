@@ -58,6 +58,16 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     };
 
     let mut modified = false;
+
+    // Asegurar que perfiles oficiales nuevos (como NieR Replicant) se incorporen si el usuario ya tenía profiles.json
+    let default_profiles = get_default_profiles(base_data_dir);
+    for def_p in default_profiles {
+        if !profiles.iter().any(|p| p.id == def_p.id) {
+            profiles.push(def_p);
+            modified = true;
+        }
+    }
+
     for p in &mut profiles {
         let p_lib = PathBuf::from(&p.library_path);
         // Si library_path apunta al directorio de desarrollo / src-tauri o es relativa, normalizarla a AppData
@@ -96,8 +106,99 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     } else {
         None
     };
+    let default_vortex_replicant = if !appdata.is_empty() {
+        Some(format!("{}\\Vortex\\downloads\\nierreplicant", appdata))
+    } else {
+        None
+    };
 
     vec![
+        GameProfile {
+            id: "nier_replicant".to_string(),
+            name: "NieR Replicant ver.1.22474487139...".to_string(),
+            icon: "BookOpen".to_string(),
+            banner_color: "#7e9a9a".to_string(),
+            steam_app_id: Some(1113560),
+            process_names: vec![
+                "NieR Replicant ver.1.22474487139.exe".to_string(),
+                "NieRReplicant.exe".to_string(),
+                "NieR Replicant.exe".to_string(),
+            ],
+            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieR Replicant ver.1.22474487139".to_string(),
+            direct_executable: None,
+            vortex_downloads: default_vortex_replicant,
+            library_path: base_data_dir.join("library").join("nier_replicant").to_string_lossy().to_string(),
+            categories: vec![
+                GameCategory {
+                    id: "Chr".to_string(),
+                    label: "Personajes & Trajes".to_string(),
+                    target_dir: "data/chr".to_string(),
+                    file_patterns: vec!["*.arc".to_string(), "*.dat".to_string(), "*.dtt".to_string(), "*.bxon".to_string(), "*.*".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "Weapon".to_string(),
+                    label: "Armas".to_string(),
+                    target_dir: "data/wp".to_string(),
+                    file_patterns: vec!["wp*.*".to_string(), "*.arc".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "Pl".to_string(),
+                    label: "Animaciones (PL)".to_string(),
+                    target_dir: "data/pl".to_string(),
+                    file_patterns: vec!["pl*.*".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "Data".to_string(),
+                    label: "Archivos Data (ARC)".to_string(),
+                    target_dir: "data".to_string(),
+                    file_patterns: vec!["*.arc".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "ReShade".to_string(),
+                    label: "ReShade Presets".to_string(),
+                    target_dir: "".to_string(),
+                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string()],
+                    primary_file: "ReShade.ini".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "Texture".to_string(),
+                    label: "HD Texturas (Special K)".to_string(),
+                    target_dir: "SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe".to_string(),
+                    file_patterns: vec!["*.dds".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "Plugins".to_string(),
+                    label: "Plugins & Fixes (Special K)".to_string(),
+                    target_dir: "".to_string(),
+                    file_patterns: vec!["dxgi.dll".to_string(), "dinput8.dll".to_string(), "*.asi".to_string(), "*.dll".to_string(), "*.ini".to_string()],
+                    primary_file: "dxgi.ini".to_string(),
+                    slot_based: false,
+                },
+            ],
+            safe_reset_targets: vec![
+                "data/chr/*.*".to_string(),
+                "data/pl/*.*".to_string(),
+                "data/wp/*.*".to_string(),
+                "SK_Res/inject/textures/NieR Replicant*/*.*".to_string(),
+                "dxgi.dll".to_string(),
+                "dinput8.dll".to_string(),
+                "*.asi".to_string(),
+            ],
+            supports_reshade: true,
+            supports_vortex_bridge: true,
+            is_installed: false,
+        },
         GameProfile {
             id: "nier_automata".to_string(),
             name: "NieR: Automata".to_string(),
@@ -160,9 +261,17 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 },
                 GameCategory {
                     id: "Plugins".to_string(),
-                    label: "Plugins (LodMod)".to_string(),
+                    label: "Plugins (WAX / LodMod)".to_string(),
                     target_dir: "".to_string(),
-                    file_patterns: vec!["LodMod.*".to_string(), "xinput1_4.dll".to_string(), "dinput8.dll".to_string(), "*.asi".to_string()],
+                    file_patterns: vec![
+                        "LodMod.*".to_string(),
+                        "wax.*".to_string(),
+                        "wax/*.*".to_string(),
+                        "xinput1_4.dll".to_string(),
+                        "dinput8.dll".to_string(),
+                        "dxgi.dll".to_string(),
+                        "*.asi".to_string(),
+                    ],
                     primary_file: "LodMod.ini".to_string(),
                     slot_based: false,
                 },
@@ -171,6 +280,8 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 "data/pl/pl0*.*".to_string(),
                 "data/wp/wp*.*".to_string(),
                 "LodMod.*".to_string(),
+                "wax.*".to_string(),
+                "wax/*.*".to_string(),
                 "xinput1_4.dll".to_string(),
                 "dinput8.dll".to_string(),
             ],

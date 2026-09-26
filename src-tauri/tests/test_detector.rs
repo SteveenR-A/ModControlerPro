@@ -163,3 +163,77 @@ fn test_detect_nier_lodmod_plugin() {
     assert_eq!(proposal.file_mappings[1].target_relative_path, "dinput8.dll");
 }
 
+#[test]
+fn test_detect_replicant_character_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let replicant = profiles.iter().find(|p| p.id == "nier_replicant").unwrap();
+
+    let entries = vec![
+        "chr0000.arc".to_string(),
+        "chr0000.bxon".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, replicant, "Papa Nier Gestalt Replacement-13-1-0.zip");
+    assert_eq!(proposal.clean_name, "Papa Nier Gestalt Replacement");
+    assert_eq!(proposal.primary_category, "Chr");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "data/chr/chr0000.arc");
+}
+
+#[test]
+fn test_detect_replicant_weapon_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let replicant = profiles.iter().find(|p| p.id == "nier_replicant").unwrap();
+
+    let entries = vec![
+        "wp0010.arc".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, replicant, "Kaine Dual Swords-25-1-0.zip");
+    assert_eq!(proposal.clean_name, "Kaine Dual Swords");
+    assert_eq!(proposal.primary_category, "Weapon");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "data/wp/wp0010.arc");
+}
+
+#[test]
+fn test_detect_replicant_special_k_plugin_and_textures() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let replicant = profiles.iter().find(|p| p.id == "nier_replicant").unwrap();
+
+    // Special K DLL
+    let entries_plugin = vec![
+        "dxgi.dll".to_string(),
+        "dxgi.ini".to_string(),
+    ];
+    let prop_plug = ModDetector::analyze_entries(&entries_plugin, replicant, "Radical Replicant Special K.zip");
+    assert_eq!(prop_plug.primary_category, "Plugins");
+
+    // HD Textures
+    let entries_tex = vec![
+        "button_prompts_ps5.dds".to_string(),
+    ];
+    let prop_tex = ModDetector::analyze_entries(&entries_tex, replicant, "DualSense Prompts.zip");
+    assert_eq!(prop_tex.primary_category, "Texture");
+    assert!(prop_tex.file_mappings[0].target_relative_path.contains("SK_Res/inject/textures/NieR Replicant"));
+}
+
+#[test]
+fn test_detect_wax_plugin() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
+
+    let entries = vec![
+        "wax.dll".to_string(),
+        "wax.ini".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, nier, "Wolf's Automata eXtensions (WAX)-744-1-0.zip");
+    assert_eq!(proposal.primary_category, "Plugins");
+    assert_eq!(proposal.clean_name, "Wolf's Automata eXtensions (WAX)");
+    assert_eq!(proposal.file_mappings.len(), 2);
+    // wax.dll se mapea a dxgi.dll para coexistir con LodMod (dinput8.dll)
+    let map_dll = proposal.file_mappings.iter().find(|m| m.internal_path == "wax.dll").unwrap();
+    assert_eq!(map_dll.target_relative_path, "dxgi.dll");
+}
+
+
+

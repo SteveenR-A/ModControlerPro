@@ -15,6 +15,7 @@ import {
   EyeOff,
   Bug,
   FolderOpen,
+  BookOpen,
 } from "lucide-react";
 import { GameProfile, SteamGameDetected, NewCustomGamePayload } from "../types";
 import { api } from "../lib/api";
@@ -174,6 +175,9 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     switch (iconName?.toLowerCase()) {
       case "sword":
         return <Sword className="w-5 h-5 text-[#d4b26f]" />;
+      case "bookopen":
+      case "book":
+        return <BookOpen className="w-5 h-5 text-[#7e9a9a]" />;
       case "flame":
         return <Flame className="w-5 h-5 text-amber-500" />;
       case "shield":

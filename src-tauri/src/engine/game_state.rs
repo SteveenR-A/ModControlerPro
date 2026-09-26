@@ -120,6 +120,115 @@ impl GameStateManager {
                     active_slots.insert("Plugins".to_string(), active_plugin_names.join(", "));
                 }
             }
+        } else if profile.id == "nier_replicant" {
+            let data_chr = game_dir.join("data").join("chr");
+            let data_wp = game_dir.join("data").join("wp");
+            let data_pl = game_dir.join("data").join("pl");
+
+            // Chr / Models
+            if let Some(chr_mods) = catalog.categories.get("Chr") {
+                let mut active_chr_names = Vec::new();
+                for (name, item) in chr_mods {
+                    if item.is_active {
+                        active_chr_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_chr_names.is_empty() {
+                    active_slots.insert("Chr".to_string(), active_chr_names.join(", "));
+                }
+            } else if data_chr.exists() {
+                if let Ok(entries) = std::fs::read_dir(&data_chr) {
+                    let c = entries.flatten().filter(|e| e.path().is_file()).count();
+                    if c > 0 {
+                        active_slots.insert("Chr".to_string(), format!("{} archivos de personaje", c));
+                    }
+                }
+            }
+
+            // Weapons
+            if let Some(wp_mods) = catalog.categories.get("Weapon") {
+                let mut active_wp_names = Vec::new();
+                for (name, item) in wp_mods {
+                    if item.is_active {
+                        active_wp_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_wp_names.is_empty() {
+                    active_slots.insert("Weapon".to_string(), active_wp_names.join(", "));
+                }
+            } else if data_wp.exists() {
+                if let Ok(entries) = std::fs::read_dir(&data_wp) {
+                    weapons_count = entries.flatten().filter(|e| e.path().is_file()).count();
+                    if weapons_count > 0 {
+                        active_slots.insert("Weapon".to_string(), format!("{} archivos de arma", weapons_count));
+                    }
+                }
+            }
+
+            // Pl / Animations
+            if let Some(pl_mods) = catalog.categories.get("Pl") {
+                let mut active_pl_names = Vec::new();
+                for (name, item) in pl_mods {
+                    if item.is_active {
+                        active_pl_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_pl_names.is_empty() {
+                    active_slots.insert("Pl".to_string(), active_pl_names.join(", "));
+                }
+            } else if data_pl.exists() {
+                if let Ok(entries) = std::fs::read_dir(&data_pl) {
+                    let c = entries.flatten().filter(|e| e.path().is_file()).count();
+                    if c > 0 {
+                        active_slots.insert("Pl".to_string(), format!("{} archivos PL", c));
+                    }
+                }
+            }
+
+            // Textures (Special K)
+            if let Some(tex_mods) = catalog.categories.get("Texture") {
+                let mut active_tex_names = Vec::new();
+                for (name, item) in tex_mods {
+                    if item.is_active {
+                        active_tex_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_tex_names.is_empty() {
+                    active_slots.insert("Texture".to_string(), active_tex_names.join(", "));
+                }
+            }
+
+            // Plugins & Fixes
+            if let Some(plugin_mods) = catalog.categories.get("Plugins") {
+                let mut active_plugin_names = Vec::new();
+                for (name, item) in plugin_mods {
+                    if item.is_active {
+                        active_plugin_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_plugin_names.is_empty() {
+                    active_slots.insert("Plugins".to_string(), active_plugin_names.join(", "));
+                }
+            }
+
+            // Data archives
+            if let Some(data_mods) = catalog.categories.get("Data") {
+                let mut active_data_names = Vec::new();
+                for (name, item) in data_mods {
+                    if item.is_active {
+                        active_data_names.push(name.clone());
+                        active_mods.push(name.clone());
+                    }
+                }
+                if !active_data_names.is_empty() {
+                    active_slots.insert("Data".to_string(), active_data_names.join(", "));
+                }
+            }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");
             let count = if mods_dir.exists() {

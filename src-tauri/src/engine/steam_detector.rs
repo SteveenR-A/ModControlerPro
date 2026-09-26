@@ -195,6 +195,7 @@ impl SteamDetector {
                                     // Mapear con perfiles nativos conocidos
                                     let matched_profile_id = match app_id {
                                         524220 => Some("nier_automata".to_string()),
+                                        1113560 => Some("nier_replicant".to_string()),
                                         2358720 => Some("black_myth_wukong".to_string()),
                                         1245620 => Some("elden_ring".to_string()),
                                         1030300 | 1936180 => Some("silksong".to_string()),

@@ -106,6 +106,8 @@ impl ModDetector {
         // 1. Análisis heurístico según perfil de juego
         if profile.id == "nier_automata" {
             Self::analyze_nier_entries(&norm_entries, &clean_name, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+        } else if profile.id == "nier_replicant" {
+            Self::analyze_replicant_entries(&norm_entries, &clean_name, &mut category_scores, &mut file_mappings, &mut has_flat_files);
         } else if profile.id == "black_myth_wukong" {
             Self::analyze_wukong_entries(&norm_entries, &mut category_scores, &mut file_mappings, &mut has_flat_files);
         } else if profile.id == "elden_ring" {
@@ -273,25 +275,38 @@ impl ModDetector {
             return;
         }
 
-        // Verificar si es un plugin o fix de motor (ej: Automata-LodMod)
+        // Verificar si es un plugin o fix de motor (ej: Automata-LodMod, WAX - Wolf's Automata eXtensions)
         let is_plugin = entries.iter().any(|(_norm, fn_low)| {
             let l = fn_low.to_lowercase();
-            l.contains("lodmod") || l == "xinput1_4.dll" || l == "dinput8.dll" || l.ends_with(".asi")
+            l.contains("lodmod") || l.contains("wax") || l == "xinput1_4.dll" || l == "dinput8.dll" || l == "dxgi.dll" || l.ends_with(".asi")
         });
 
         if is_plugin {
             *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
             for (norm, filename) in entries {
                 let l = filename.to_lowercase();
-                if l.contains("lodmod")
+                let norm_l = norm.to_lowercase();
+
+                if norm_l.starts_with("wax/") {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: norm.clone(),
+                        file_name: filename.clone(),
+                    });
+                } else if l.contains("lodmod")
+                    || l.contains("wax")
                     || l == "xinput1_4.dll"
                     || l == "dinput8.dll"
+                    || l == "dxgi.dll"
                     || l.ends_with(".asi")
                     || l.ends_with(".dll")
                     || l.ends_with(".ini")
                 {
                     let target_name = if l == "xinput1_4.dll" {
                         "dinput8.dll".to_string()
+                    } else if l == "wax.dll" {
+                        // En NieR: Automata, WAX se puede inyectar como dxgi.dll para coexistir limpiamente con LodMod
+                        "dxgi.dll".to_string()
                     } else {
                         filename.clone()
                     };
@@ -378,6 +393,150 @@ impl ModDetector {
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: filename.clone(),
+                    file_name: filename.clone(),
+                });
+            }
+        }
+    }
+
+    fn analyze_replicant_entries(
+        entries: &[(String, String)],
+        clean_name: &str,
+        category_scores: &mut HashMap<String, f32>,
+        file_mappings: &mut Vec<FileMapping>,
+        has_flat_files: &mut bool,
+    ) {
+        // 1. ReShade check
+        let is_reshade = entries.iter().any(|(norm, fn_low)| {
+            let l = fn_low.to_lowercase();
+            (l.ends_with(".ini") && (l.contains("reshade") || l.contains("preset") || l.contains("color") || l.contains("nier")))
+                || norm.to_lowercase().contains("reshade-shaders")
+                || l.ends_with(".fx")
+                || l.ends_with(".fxh")
+        });
+
+        if is_reshade {
+            *category_scores.entry("ReShade".to_string()).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let l = filename.to_lowercase();
+                let norm_l = norm.to_lowercase();
+                if l.ends_with(".ini") && !l.starts_with("readme") {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: filename.clone(),
+                        file_name: filename.clone(),
+                    });
+                } else if l.ends_with(".fx") || l.ends_with(".fxh") {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: format!("reshade-shaders/Shaders/{}", filename),
+                        file_name: filename.clone(),
+                    });
+                } else if l.ends_with(".dds") && (norm_l.contains("reshade") || norm_l.contains("textures")) {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: format!("reshade-shaders/Textures/{}", filename),
+                        file_name: filename.clone(),
+                    });
+                }
+            }
+            return;
+        }
+
+        // 2. Plugins / Special K check (dxgi.dll, dinput8.dll, *.asi)
+        let is_plugin = entries.iter().any(|(_norm, fn_low)| {
+            let l = fn_low.to_lowercase();
+            l == "dxgi.dll" || l == "dinput8.dll" || l == "specialk64.dll" || l.ends_with(".asi") || l == "dxgi.ini"
+        });
+
+        if is_plugin {
+            *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let l = filename.to_lowercase();
+                if l == "dxgi.dll" || l == "dinput8.dll" || l == "specialk64.dll" || l.ends_with(".asi") || l.ends_with(".dll") || l.ends_with(".ini") {
+                    let target_name = if l == "specialk64.dll" { "dxgi.dll".to_string() } else { filename.clone() };
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: target_name.clone(),
+                        file_name: target_name,
+                    });
+                }
+            }
+            return;
+        }
+
+        // 3. Inspección de archivos y rutas
+        for (norm, filename) in entries {
+            let l = filename.to_lowercase();
+            let norm_l = norm.to_lowercase();
+
+            // Special K Textures (.dds)
+            if l.ends_with(".dds") {
+                *category_scores.entry("Texture".to_string()).or_insert(0.0) += 15.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe/{}/{}", clean_name, filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // Armas (wp*.*, data/wp, weapon)
+            else if l.starts_with("wp") || norm_l.contains("/wp/") || norm_l.contains("weapon") {
+                *category_scores.entry("Weapon".to_string()).or_insert(0.0) += 30.0;
+                if !norm_l.contains("data/wp") {
+                    *has_flat_files = true;
+                }
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("data/wp/{}", filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // Player / Animaciones (pl*.*, data/pl)
+            else if (l.starts_with("pl") && (l.ends_with(".dat") || l.ends_with(".dtt") || l.ends_with(".arc"))) || norm_l.contains("/pl/") {
+                *category_scores.entry("Pl".to_string()).or_insert(0.0) += 25.0;
+                if !norm_l.contains("data/pl") {
+                    *has_flat_files = true;
+                }
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("data/pl/{}", filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // Personajes / Modelos (data/chr, chr*, nier, kaine, emil, papa, etc.)
+            else if norm_l.contains("chr") || l.starts_with("chr") || norm_l.contains("nier") || norm_l.contains("kaine") || norm_l.contains("emil") || norm_l.contains("papa") {
+                *category_scores.entry("Chr".to_string()).or_insert(0.0) += 30.0;
+                if !norm_l.contains("data/chr") {
+                    *has_flat_files = true;
+                }
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("data/chr/{}", filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // Archivos .arc generales
+            else if l.ends_with(".arc") {
+                *category_scores.entry("Data".to_string()).or_insert(0.0) += 20.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("data/{}", filename),
+                    file_name: filename.clone(),
+                });
+            }
+            // Imágenes de vista previa
+            else if l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".webp") || l.ends_with(".bmp") {
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: filename.clone(),
+                    file_name: filename.clone(),
+                });
+            }
+            // Otros archivos
+            else {
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("data/{}", filename),
                     file_name: filename.clone(),
                 });
             }
