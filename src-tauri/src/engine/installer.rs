@@ -122,6 +122,14 @@ impl ModInstaller {
                 fs::create_dir_all(&tex_target)?;
                 copied_count = Self::copy_mod_files(&source_dir, &tex_target, "*.dds", &mut vortex_link_detected)?;
             } else if category == "Plugins" {
+                // Si el plugin es un ejecutable parcheado (ej: Wolf's Limit Break), respaldar el vanilla oficial primero
+                let incoming_exe = source_dir.join("NieRAutomata.exe");
+                let game_exe = game_dir.join("NieRAutomata.exe");
+                let vanilla_backup = game_dir.join("NieRAutomata.exe.vanilla_backup");
+                if incoming_exe.exists() && game_exe.exists() && !vanilla_backup.exists() {
+                    let _ = fs::copy(&game_exe, &vanilla_backup);
+                }
+
                 copied_count = Self::copy_mod_files(&source_dir, &game_dir, "*.*", &mut vortex_link_detected)?;
                 let old_xinput = game_dir.join("xinput1_4.dll");
                 let new_dinput = game_dir.join("dinput8.dll");
@@ -406,9 +414,18 @@ impl ModInstaller {
             } else if category == "Plugins" {
                 if let Some(item) = mod_item {
                     for f in &item.files {
-                        let target = game_dir.join(f);
-                        if target.exists() && fs::remove_file(&target).is_ok() {
-                            count += 1;
+                        if f.eq_ignore_ascii_case("NieRAutomata.exe") {
+                            let vanilla_backup = game_dir.join("NieRAutomata.exe.vanilla_backup");
+                            let game_exe = game_dir.join("NieRAutomata.exe");
+                            if vanilla_backup.exists() {
+                                let _ = fs::copy(&vanilla_backup, &game_exe);
+                                count += 1;
+                            }
+                        } else {
+                            let target = game_dir.join(f);
+                            if target.exists() && fs::remove_file(&target).is_ok() {
+                                count += 1;
+                            }
                         }
                     }
                 }
@@ -431,6 +448,18 @@ impl ModInstaller {
                 let wax_dir = game_dir.join("wax");
                 if wax_dir.exists() && fs::remove_dir_all(&wax_dir).is_ok() {
                     count += 1;
+                }
+                let dxgi_dll = game_dir.join("dxgi.dll");
+                if dxgi_dll.exists() && fs::remove_file(&dxgi_dll).is_ok() {
+                    count += 1;
+                }
+                if mod_item.is_none() {
+                    let vanilla_backup = game_dir.join("NieRAutomata.exe.vanilla_backup");
+                    let game_exe = game_dir.join("NieRAutomata.exe");
+                    if vanilla_backup.exists() {
+                        let _ = fs::copy(&vanilla_backup, &game_exe);
+                        count += 1;
+                    }
                 }
             } else if category == "ReShade" {
                 let reshade_ini = game_dir.join("ReShade.ini");
@@ -570,9 +599,21 @@ impl ModInstaller {
                 let p1 = game_dir.join("LodMod.ini");
                 let p2 = game_dir.join("xinput1_4.dll");
                 let p3 = game_dir.join("dinput8.dll");
+                let p4 = game_dir.join("wax.dll");
+                let p5 = game_dir.join("dxgi.dll");
+                let p6 = game_dir.join("wax");
                 if p1.exists() && fs::remove_file(&p1).is_ok() { count += 1; }
                 if p2.exists() && fs::remove_file(&p2).is_ok() { count += 1; }
                 if p3.exists() && fs::remove_file(&p3).is_ok() { count += 1; }
+                if p4.exists() && fs::remove_file(&p4).is_ok() { count += 1; }
+                if p5.exists() && fs::remove_file(&p5).is_ok() { count += 1; }
+                if p6.exists() && fs::remove_dir_all(&p6).is_ok() { count += 1; }
+                let vanilla_backup = game_dir.join("NieRAutomata.exe.vanilla_backup");
+                let game_exe = game_dir.join("NieRAutomata.exe");
+                if vanilla_backup.exists() {
+                    let _ = fs::copy(&vanilla_backup, &game_exe);
+                    count += 1;
+                }
             } else if category == "ReShade" {
                 let reshade_ini = game_dir.join("ReShade.ini");
                 if reshade_ini.exists() {
@@ -669,6 +710,16 @@ impl ModInstaller {
             if wax_dir.exists() && fs::remove_dir_all(&wax_dir).is_ok() {
                 removed_count += 1;
             }
+            let dxgi_dll = game_dir.join("dxgi.dll");
+            if dxgi_dll.exists() && fs::remove_file(&dxgi_dll).is_ok() {
+                removed_count += 1;
+            }
+            let vanilla_backup = game_dir.join("NieRAutomata.exe.vanilla_backup");
+            let game_exe = game_dir.join("NieRAutomata.exe");
+            if vanilla_backup.exists() {
+                let _ = fs::copy(&vanilla_backup, &game_exe);
+                removed_count += 1;
+            }
         } else if profile.id == "nier_replicant" {
             let data_chr = game_dir.join("data").join("chr");
             if data_chr.exists() {
@@ -746,9 +797,15 @@ impl ModInstaller {
         for entry in walkdir::WalkDir::new(source_dir).into_iter().filter_map(|e| e.ok()) {
             let p = entry.path();
             if p.is_file() {
-                // Ignorar imágenes de previsualización locales del mod manager
+                // Ignorar imágenes de previsualización locales y archivos de backup temporal del mod manager
                 if let Some(fn_str) = p.file_name().and_then(|s| s.to_str()) {
-                    if fn_str.to_lowercase().starts_with("preview.") {
+                    let fn_lower = fn_str.to_lowercase();
+                    if fn_lower.starts_with("preview.")
+                        || fn_lower.ends_with(".orig")
+                        || fn_lower.ends_with(".bak")
+                        || fn_lower.ends_with(".backup")
+                        || fn_lower.ends_with(".tmp")
+                    {
                         continue;
                     }
                 }

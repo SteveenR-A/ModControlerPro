@@ -51,12 +51,22 @@ export const App: React.FC = () => {
       const list = await api.getGames();
       setGames(list);
       if (list.length > 0 && !activeGame) {
-        setActiveGame(list[0]);
+        const savedGameId = localStorage.getItem("mcp_last_active_game_id");
+        const foundSaved = list.find((g) => g.id === savedGameId);
+        const defaultGame = list.find((g) => g.id === "nier_automata") || list[0];
+        setActiveGame(foundSaved || defaultGame);
       }
     } catch (err: any) {
       addToast("error", "Error cargando perfiles de juego.");
     }
   };
+
+  // Persistir último juego seleccionado al cambiar
+  useEffect(() => {
+    if (activeGame?.id) {
+      localStorage.setItem("mcp_last_active_game_id", activeGame.id);
+    }
+  }, [activeGame?.id]);
 
   // Cargar catálogo y estado del juego activo
   const refreshGameData = useCallback(async () => {
@@ -464,6 +474,7 @@ export const App: React.FC = () => {
         onSelectGame={(gId) => {
           const found = games.find((g) => g.id === gId);
           if (found && found.id !== activeGame?.id) {
+            localStorage.setItem("mcp_last_active_game_id", found.id);
             setCatalog({ categories: {} });
             setGameState(null);
             setUntrackedGroups([]);

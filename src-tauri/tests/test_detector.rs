@@ -234,6 +234,19 @@ fn test_detect_wax_plugin() {
     let map_dll = proposal.file_mappings.iter().find(|m| m.internal_path == "wax.dll").unwrap();
     assert_eq!(map_dll.target_relative_path, "dxgi.dll");
 }
+#[test]
+fn test_detect_wolfs_limit_break_plugin() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let nier = profiles.iter().find(|p| p.id == "nier_automata").unwrap();
 
+    let entries = vec![
+        "NieRAutomata.exe".to_string(),
+    ];
 
-
+    let proposal = ModDetector::analyze_entries(&entries, nier, "Wolf's Limit Break - Patched EXE-70-0-2-1626538390.zip");
+    assert_eq!(proposal.primary_category, "Plugins");
+    assert_eq!(proposal.clean_name, "Wolf's Limit Break - Patched EXE");
+    assert_eq!(proposal.file_mappings.len(), 1);
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "NieRAutomata.exe");
+    assert_eq!(proposal.confidence, 1.0);
+}

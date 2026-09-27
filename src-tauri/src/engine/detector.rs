@@ -275,11 +275,22 @@ impl ModDetector {
             return;
         }
 
-        // Verificar si es un plugin o fix de motor (ej: Automata-LodMod, WAX - Wolf's Automata eXtensions)
+        // Verificar si es un plugin o fix de motor (ej: Automata-LodMod, WAX, Wolf's Limit Break)
         let is_plugin = entries.iter().any(|(_norm, fn_low)| {
             let l = fn_low.to_lowercase();
-            l.contains("lodmod") || l.contains("wax") || l == "xinput1_4.dll" || l == "dinput8.dll" || l == "dxgi.dll" || l.ends_with(".asi")
-        });
+            l.contains("lodmod")
+                || l.contains("wax")
+                || l.contains("limit break")
+                || l.contains("limitbreak")
+                || l == "nierautomata.exe"
+                || l == "xinput1_4.dll"
+                || l == "dinput8.dll"
+                || l == "dxgi.dll"
+                || l.ends_with(".asi")
+        }) || clean_name.to_lowercase().contains("limit break")
+           || clean_name.to_lowercase().contains("limitbreak")
+           || clean_name.to_lowercase().contains("wax")
+           || clean_name.to_lowercase().contains("lodmod");
 
         if is_plugin {
             *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
@@ -295,18 +306,23 @@ impl ModDetector {
                     });
                 } else if l.contains("lodmod")
                     || l.contains("wax")
+                    || l.contains("limit")
+                    || l == "nierautomata.exe"
                     || l == "xinput1_4.dll"
                     || l == "dinput8.dll"
                     || l == "dxgi.dll"
                     || l.ends_with(".asi")
                     || l.ends_with(".dll")
                     || l.ends_with(".ini")
+                    || l.ends_with(".exe")
                 {
                     let target_name = if l == "xinput1_4.dll" {
                         "dinput8.dll".to_string()
                     } else if l == "wax.dll" {
                         // En NieR: Automata, WAX se puede inyectar como dxgi.dll para coexistir limpiamente con LodMod
                         "dxgi.dll".to_string()
+                    } else if l == "nierautomata.exe" {
+                        "NieRAutomata.exe".to_string()
                     } else {
                         filename.clone()
                     };

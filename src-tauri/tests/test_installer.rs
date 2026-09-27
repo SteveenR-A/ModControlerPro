@@ -193,3 +193,58 @@ fn test_replicant_installer_activation_and_safe_reset() {
     assert_eq!(fs::read(&official_arc).unwrap(), b"OFFICIAL BASE ARC ARCHIVE");
 }
 
+#[test]
+fn test_nier_limit_break_activation_backup_and_restore() {
+    let temp_root = tempdir().unwrap();
+    let root_path = temp_root.path();
+
+    let fake_game_dir = root_path.join("NieRAutomata");
+    let fake_library_dir = root_path.join("library");
+    fs::create_dir_all(&fake_game_dir).unwrap();
+
+    // 1. Crear el NieRAutomata.exe oficial
+    let official_exe = fake_game_dir.join("NieRAutomata.exe");
+    File::create(&official_exe).unwrap().write_all(b"OFFICIAL STEAM EXE").unwrap();
+
+    // 2. Simular mod de Wolf's Limit Break en Plugins
+    let mod_limit_dir = fake_library_dir.join("Plugins").join("Wolf's Limit Break");
+    fs::create_dir_all(&mod_limit_dir).unwrap();
+    File::create(mod_limit_dir.join("NieRAutomata.exe")).unwrap().write_all(b"PATCHED LIMIT BREAK EXE").unwrap();
+
+    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_automata").unwrap();
+    profile.game_path = fake_game_dir.to_string_lossy().to_string();
+    profile.library_path = fake_library_dir.to_string_lossy().to_string();
+
+    let mut catalog = GameCatalog::default();
+    catalog.add_or_update(ModItem {
+        name: "Wolf's Limit Break".to_string(),
+        category: "Plugins".to_string(),
+        files: vec!["NieRAutomata.exe".to_string()],
+        source_archive: None,
+        path: mod_limit_dir.to_string_lossy().to_string(),
+        is_active: false,
+        is_orphaned: false,
+        size_bytes: 100,
+        is_adopted: false,
+        quarantine_path: None,
+        preview_image: None,
+        ..Default::default()
+    });
+
+    // Activar el mod
+    let act_res = ModInstaller::activate_mod(&profile, &catalog, "Plugins", "Wolf's Limit Break").unwrap();
+    assert!(act_res.success);
+
+    // Debe existir el backup del vanilla
+    let backup_exe = fake_game_dir.join("NieRAutomata.exe.vanilla_backup");
+    assert!(backup_exe.exists());
+    assert_eq!(fs::read(&backup_exe).unwrap(), b"OFFICIAL STEAM EXE");
+
+    // Y el ejecutable activo ahora es el parcheado
+    assert_eq!(fs::read(&official_exe).unwrap(), b"PATCHED LIMIT BREAK EXE");
+
+    // Desactivar el mod: debe restaurar el vanilla sin borrar el ejecutable
+    let deact_res = ModInstaller::deactivate_mod(&profile, &catalog, "Plugins", "Wolf's Limit Break").unwrap();
+    assert!(deact_res.success);
+    assert_eq!(fs::read(&official_exe).unwrap(), b"OFFICIAL STEAM EXE");
+}

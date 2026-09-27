@@ -169,6 +169,15 @@ impl GameCatalog {
         let mut total = 0;
         for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
             if entry.file_type().is_file() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if name.starts_with("preview.")
+                    || name.ends_with(".orig")
+                    || name.ends_with(".bak")
+                    || name.ends_with(".backup")
+                    || name.ends_with(".tmp")
+                {
+                    continue;
+                }
                 total += entry.metadata().map(|m| m.len()).unwrap_or(0);
             }
         }

@@ -1,6 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
-set "APP_VERSION=1.2.0"
+set "APP_VERSION=1.3.1"
 title Mod Controler Pro - Compilador y Empaquetador Release v%APP_VERSION%
 chcp 65001 >nul
 

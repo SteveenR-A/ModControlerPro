@@ -1,5 +1,5 @@
-# Logs
-logs
+# Logs & Debugging
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -7,11 +7,13 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# Node dependencies and build
-node_modules
-dist
-dist-ssr
+# Node dependencies and build outputs
+node_modules/
+dist/
+dist-ssr/
 *.local
+*.tsbuildinfo
+.turbo/
 
 # Rust & Tauri build outputs
 target/
@@ -20,20 +22,59 @@ src-tauri/gen/schemas/
 src-tauri/cache/
 cache/
 
-# Mod Controler Pro - Local runtime, cache and mod libraries
+# Executables, Installers & Binaries
+*.exe
+*.msi
+*.pdb
+*.dll
+*.so
+*.dylib
+ModControlerPro*.exe
+ModControlerPro*.msi
+
+# Mod Controler Pro - Local runtime, backups and mod libraries
 library/
 src-tauri/library/
+backups/
+.modcontroler/
+
+# Mod files and game archive formats (should not be committed to repo)
+*.zip
+*.rar
+*.7z
+*.tar*
 *.dds
+*.dat
+*.dtt
+*.sop
+*.wmb
+*.wta
+*.wtp
+*.bxm
+*.cpk
+*.pak
+
+# Backup, temporary and scratch files
+*.bak
+*.backup*
+*.orig
+*.tmp
+*.temp
+
+# OS generated files
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+.DS_Store
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
-.idea
-.DS_Store
+!.vscode/settings.json
+.idea/
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
-ModControlerPro_Portable_v1.0.1.exe
-ModControlerPro_1.0.1_x64-setup.exe
