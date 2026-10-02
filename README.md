@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Tauri-v2.0-blue?style=for-the-badge&logo=tauri" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-Backend-orange?style=for-the-badge&logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/React-18-61dafb?style=for-the-badge&logo=react" alt="React 18" />
+  <img src="https://img.shields.io/badge/React-19-61dafb?style=for-the-badge&logo=react" alt="React 18" />
   <img src="https://img.shields.io/badge/TypeScript-Ready-blue?style=for-the-badge&logo=typescript" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Windows-11_Native-0078d4?style=for-the-badge&logo=windows11" alt="Windows 11" />
 </p>
@@ -76,7 +76,6 @@ MOD/
 │   │   ├── commands.rs      # Controladores de invocación de Tauri
 │   │   └── lib.rs           # Punto de entrada de la biblioteca Tauri
 │   ├── icons/               # Ícono multi-resolución para Windows (16x16 a 256x256 px)
-│   ├── library/             # Catálogos aislados por juego (catalog.json)
 │   ├── profiles.json        # Perfiles de juegos activos
 │   └── Cargo.toml           # Dependencias nativas (rfd, walkdir, notify, tokio, etc.)
 ├── AGENTS.md                # Reglas globales de Antigravity para el repositorio
@@ -86,10 +85,12 @@ MOD/
 
 ---
 
+Los catálogos, despliegues y respaldos se guardan en `%APPDATA%/ModControlerPro/library/<game_id>/`, fuera del repositorio. Los ejecutables principales y archivos base protegidos no se reemplazan; los mods que los requieren deben gestionarse con una herramienta externa.
+
 ## 🚀 Inicio Rápido
 
 ### Requisitos Previos
-- **Node.js** (v18 o superior) y **npm**.
+- **Node.js** (v24 o superior) y **npm**.
 - **Rust toolchain** (`rustc` y `cargo`).
 - **Windows 10 / 11** (64 bits).
 
@@ -108,7 +109,7 @@ npm install
 
 # Compilar frontend e iniciar Tauri en modo dev
 npm run dev
-cargo tauri dev
+npm run tauri dev
 ```
 
 ---
@@ -118,12 +119,15 @@ cargo tauri dev
 El proyecto incluye suites completas de pruebas unitarias automatizadas para el backend en Rust y validación de tipos estricta para el frontend:
 
 ```bash
-# Ejecutar los 13 tests unitarios del backend
+# Ejecutar las pruebas del backend
 cd src-tauri
 cargo test
 
 # Validar compilación de TypeScript y empaquetado de producción
 npm run build
+
+# Probar el aislamiento de respuestas asíncronas del frontend
+npm test
 ```
 
 ---

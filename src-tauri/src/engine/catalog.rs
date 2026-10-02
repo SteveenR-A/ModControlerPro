@@ -49,67 +49,105 @@ pub struct GameCatalog {
 }
 
 impl GameCatalog {
-    pub fn load_or_create(catalog_path: &Path) -> Self {
-        if catalog_path.exists() {
-            if let Ok(content) = fs::read_to_string(catalog_path) {
-                if let Ok(mut cat) = serde_json::from_str::<GameCatalog>(&content) {
-                    for mods in cat.categories.values_mut() {
-                        for item in mods.values_mut() {
-                            if item.preview_image.is_none() {
-                                item.preview_image = Self::detect_preview_image(Path::new(&item.path));
-                            }
-                        }
+    pub fn load_or_create(catalog_path: &Path) -> Result<Self, crate::error::AppError> {
+        let content = match fs::read_to_string(catalog_path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let value: serde_json::Value = serde_json::from_str(&content)?;
+        if value.get("categories").is_some() {
+            let mut cat: Self = serde_json::from_value(value)?;
+            for mods in cat.categories.values_mut() {
+                for item in mods.values_mut() {
+                    if item.preview_image.is_none() {
+                        item.preview_image = Self::detect_preview_image(Path::new(&item.path));
                     }
-                    return cat;
-                }
-                // Si viene del formato plano del catálogo de Python: { "2B": { ... }, "A2": { ... } }
-                if let Ok(raw_map) = serde_json::from_str::<HashMap<String, HashMap<String, serde_json::Value>>>(&content) {
-                    let mut converted = GameCatalog::default();
-                    for (cat_name, mods) in raw_map {
-                        let mut cat_mods = HashMap::new();
-                        for (mod_name, val) in mods {
-                            let files: Vec<String> = val.get("files")
-                                .and_then(|f| f.as_array())
-                                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                                .unwrap_or_default();
-                            let path = val.get("path").and_then(|p| p.as_str()).unwrap_or("").to_string();
-                            let source = val.get("source_archive").and_then(|s| s.as_str()).map(String::from);
-                            let is_adopted = val.get("is_adopted").and_then(|b| b.as_bool()).unwrap_or(false);
-                            let quarantine = val.get("quarantine_path").and_then(|s| s.as_str()).map(String::from);
-
-                            let p_buf = PathBuf::from(&path);
-                            let is_orphaned = !p_buf.exists() && quarantine.as_ref().map(|q| !Path::new(q).exists()).unwrap_or(true);
-                            let size_bytes = if p_buf.exists() {
-                                fs::metadata(&p_buf).map(|m| m.len()).unwrap_or(0)
-                            } else {
-                                0
-                            };
-                            let preview_image = Self::detect_preview_image(&p_buf);
-
-                            cat_mods.insert(mod_name.clone(), ModItem {
-                                name: mod_name,
-                                category: cat_name.clone(),
-                                files,
-                                source_archive: source,
-                                path,
-                                is_active: false,
-                                is_orphaned,
-                                size_bytes,
-                                is_adopted,
-                                quarantine_path: quarantine,
-                                preview_image,
-                                components: Vec::new(),
-                                variants: Vec::new(),
-                                active_variant_id: None,
-                            });
-                        }
-                        converted.categories.insert(cat_name, cat_mods);
-                    }
-                    return converted;
                 }
             }
+            return Ok(cat);
         }
-        Self::default()
+        if !value.is_object() {
+            return Err(crate::error::AppError::Custom(
+                "Formato de catálogo inválido".into(),
+            ));
+        }
+        let raw_map: HashMap<String, HashMap<String, serde_json::Value>> =
+            serde_json::from_value(value)?;
+        let mut converted = GameCatalog::default();
+        for (cat_name, mods) in raw_map {
+            let mut cat_mods = HashMap::new();
+            for (mod_name, val) in mods {
+                let files: Vec<String> = val
+                    .get("files")
+                    .and_then(|f| f.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let path = val
+                    .get("path")
+                    .and_then(|p| p.as_str())
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| {
+                        crate::error::AppError::Custom(format!(
+                            "Ruta inválida en el mod {mod_name}"
+                        ))
+                    })?
+                    .to_string();
+                let source = val
+                    .get("source_archive")
+                    .and_then(|s| s.as_str())
+                    .map(String::from);
+                let is_adopted = val
+                    .get("is_adopted")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                let quarantine = val
+                    .get("quarantine_path")
+                    .and_then(|s| s.as_str())
+                    .map(String::from);
+
+                let p_buf = PathBuf::from(&path);
+                let is_orphaned = !p_buf.exists()
+                    && quarantine
+                        .as_ref()
+                        .map(|q| !Path::new(q).exists())
+                        .unwrap_or(true);
+                let size_bytes = if p_buf.exists() {
+                    fs::metadata(&p_buf).map(|m| m.len()).unwrap_or(0)
+                } else {
+                    0
+                };
+                let preview_image = Self::detect_preview_image(&p_buf);
+
+                cat_mods.insert(
+                    mod_name.clone(),
+                    ModItem {
+                        name: mod_name,
+                        category: cat_name.clone(),
+                        files,
+                        source_archive: source,
+                        path,
+                        is_active: false,
+                        is_orphaned,
+                        size_bytes,
+                        is_adopted,
+                        quarantine_path: quarantine,
+                        preview_image,
+                        components: Vec::new(),
+                        variants: Vec::new(),
+                        active_variant_id: None,
+                    },
+                );
+            }
+            converted.categories.insert(cat_name, cat_mods);
+        }
+        return Ok(converted);
     }
 
     pub fn detect_preview_image(mod_dir: &Path) -> Option<String> {
@@ -120,8 +158,17 @@ impl GameCatalog {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() {
-                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-                    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "bmp" {
+                    let ext = p
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if ext == "png"
+                        || ext == "jpg"
+                        || ext == "jpeg"
+                        || ext == "webp"
+                        || ext == "bmp"
+                    {
                         return Some(p.to_string_lossy().to_string());
                     }
                 }
@@ -135,7 +182,7 @@ impl GameCatalog {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(catalog_path, json)?;
+        super::storage::atomic_write(catalog_path, json.as_bytes())?;
         Ok(())
     }
 
@@ -285,7 +332,9 @@ impl GameCatalog {
                         let mut total = 0;
                         for file_name in &item.files {
                             let f_low = file_name.to_lowercase();
-                            if f_low.starts_with("wp") && (f_low.ends_with(".dat") || f_low.ends_with(".dtt")) {
+                            if f_low.starts_with("wp")
+                                && (f_low.ends_with(".dat") || f_low.ends_with(".dtt"))
+                            {
                                 total += 1;
                                 let active_file = data_wp.join(file_name);
                                 let mod_file = Path::new(&item.path).join(file_name);
@@ -322,7 +371,9 @@ impl GameCatalog {
                                 let mut total = 0;
                                 for f in &comp.files {
                                     let f_low = f.to_lowercase();
-                                    if f_low.starts_with("wp") && (f_low.ends_with(".dat") || f_low.ends_with(".dtt")) {
+                                    if f_low.starts_with("wp")
+                                        && (f_low.ends_with(".dat") || f_low.ends_with(".dtt"))
+                                    {
                                         total += 1;
                                         let active_file = data_wp.join(f);
                                         let mod_file = mod_path.join(f);
@@ -378,7 +429,11 @@ impl GameCatalog {
                             .and_then(|s| s.to_str())
                             .unwrap_or("")
                             .to_lowercase();
-                        if !src_low.is_empty() && vortex_sources.iter().any(|v| v.contains(&src_low) || src_low.contains(v)) {
+                        if !src_low.is_empty()
+                            && vortex_sources
+                                .iter()
+                                .any(|v| v.contains(&src_low) || src_low.contains(v))
+                        {
                             is_active = true;
                         }
                     }
@@ -407,7 +462,11 @@ impl GameCatalog {
 
                     // 3. Deep search for sample DDS files in SK_Res directory tree
                     if !is_active && sk_textures.exists() {
-                        if let Some(s_file) = item.files.iter().find(|f| f.to_lowercase().ends_with(".dds")) {
+                        if let Some(s_file) = item
+                            .files
+                            .iter()
+                            .find(|f| f.to_lowercase().ends_with(".dds"))
+                        {
                             if Self::find_file_recursive(&sk_textures, s_file, 8) {
                                 is_active = true;
                             }
@@ -424,9 +483,13 @@ impl GameCatalog {
                     if let Ok(content) = fs::read_to_string(&reshade_ini) {
                         for line in content.lines() {
                             let trimmed = line.trim();
-                            if trimmed.starts_with("CurrentPresetPath=") || trimmed.starts_with("PresetPath=") {
+                            if trimmed.starts_with("CurrentPresetPath=")
+                                || trimmed.starts_with("PresetPath=")
+                            {
                                 let path_val = trimmed.split('=').nth(1).unwrap_or("").trim();
-                                if let Some(fn_str) = Path::new(path_val).file_name().and_then(|s| s.to_str()) {
+                                if let Some(fn_str) =
+                                    Path::new(path_val).file_name().and_then(|s| s.to_str())
+                                {
                                     active_preset = fn_str.to_string();
                                 }
                             }
@@ -435,7 +498,10 @@ impl GameCatalog {
                 }
                 for item in rs_mods.values_mut() {
                     item.is_active = !active_preset.is_empty()
-                        && (item.files.iter().any(|f| f.eq_ignore_ascii_case(&active_preset))
+                        && (item
+                            .files
+                            .iter()
+                            .any(|f| f.eq_ignore_ascii_case(&active_preset))
                             || item
                                 .name
                                 .to_lowercase()
@@ -443,7 +509,7 @@ impl GameCatalog {
                 }
             }
         } else {
-            // Generic profile reconciliation
+            // Generic profile reconciliation (incluye Alice: Madness Returns)
             for cat in &profile.categories {
                 if let Some(cat_mods) = self.categories.get_mut(&cat.id) {
                     let target_dir = if cat.target_dir.is_empty() {
@@ -454,14 +520,48 @@ impl GameCatalog {
                     for item in cat_mods.values_mut() {
                         let mut active = false;
                         if target_dir.exists() && !item.files.is_empty() {
-                            let mut matches = 0;
-                            for f in &item.files {
-                                if target_dir.join(f).exists() {
-                                    matches += 1;
+                            let mod_folder = PathBuf::from(&item.path);
+                            // Filtrar solo archivos reales del mod (ignorar subdirectorios, documentación y vistas previas)
+                            let meaningful_files: Vec<&String> = item
+                                .files
+                                .iter()
+                                .filter(|f| {
+                                    let f_low = f.to_lowercase();
+                                    if f_low.starts_with("preview.")
+                                        || f_low.ends_with(".txt")
+                                        || f_low.ends_with(".md")
+                                        || f_low.ends_with(".rtf")
+                                    {
+                                        return false;
+                                    }
+                                    let p = mod_folder.join(f);
+                                    if p.exists() {
+                                        p.is_file()
+                                    } else {
+                                        Path::new(f).extension().is_some()
+                                    }
+                                })
+                                .collect();
+
+                            if !meaningful_files.is_empty() {
+                                let matches = meaningful_files
+                                    .iter()
+                                    .filter(|f| target_dir.join(f).is_file())
+                                    .count();
+                                if matches == meaningful_files.len() {
+                                    active = true;
+                                } else if matches > 0 && item.is_active {
+                                    active = true;
                                 }
-                            }
-                            if matches == item.files.len() {
-                                active = true;
+                            } else {
+                                let matches = item
+                                    .files
+                                    .iter()
+                                    .filter(|f| target_dir.join(f).exists())
+                                    .count();
+                                if matches == item.files.len() && matches > 0 {
+                                    active = true;
+                                }
                             }
                         }
                         item.is_active = active;
@@ -469,6 +569,7 @@ impl GameCatalog {
                 }
             }
         }
+        super::installer::ModInstaller::reconcile_deployments(profile, self, hash_cache);
     }
 
     fn reconcile_nier_slot(

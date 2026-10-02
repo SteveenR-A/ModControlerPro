@@ -85,7 +85,10 @@ impl ModDetector {
         archive_path: &str,
     ) -> ModProposal {
         let path_obj = Path::new(archive_path);
-        let stem = path_obj.file_stem().and_then(|s| s.to_str()).unwrap_or("Mod");
+        let stem = path_obj
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Mod");
         let clean_name = Self::clean_mod_name(stem);
 
         let mut category_scores: HashMap<String, f32> = HashMap::new();
@@ -105,20 +108,61 @@ impl ModDetector {
 
         // 1. Análisis heurístico según perfil de juego
         if profile.id == "nier_automata" {
-            Self::analyze_nier_entries(&norm_entries, &clean_name, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+            Self::analyze_nier_entries(
+                &norm_entries,
+                &clean_name,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
         } else if profile.id == "nier_replicant" {
-            Self::analyze_replicant_entries(&norm_entries, &clean_name, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+            Self::analyze_replicant_entries(
+                &norm_entries,
+                &clean_name,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
         } else if profile.id == "black_myth_wukong" {
-            Self::analyze_wukong_entries(&norm_entries, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+            Self::analyze_wukong_entries(
+                &norm_entries,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
         } else if profile.id == "elden_ring" {
-            Self::analyze_elden_entries(&norm_entries, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+            Self::analyze_elden_entries(
+                &norm_entries,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
+        } else if profile.id == "alice_madness_returns" {
+            Self::analyze_alice_entries(
+                &norm_entries,
+                &clean_name,
+                profile,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
         } else {
             // Perfil genérico / custom
-            Self::analyze_generic_entries(&norm_entries, profile, &mut category_scores, &mut file_mappings, &mut has_flat_files);
+            Self::analyze_generic_entries(
+                &norm_entries,
+                profile,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
         }
 
         // Determinar categoría primaria con mayor score
-        let mut best_cat = profile.categories.first().map(|c| c.id.clone()).unwrap_or_else(|| "Other".to_string());
+        let mut best_cat = profile
+            .categories
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "Other".to_string());
         let mut highest_score = 0.0f32;
 
         for (cat, score) in &category_scores {
@@ -134,7 +178,8 @@ impl ModDetector {
             (highest_score / (norm_entries.len() as f32 * 10.0)).clamp(0.4, 1.0)
         };
 
-        let (components, variants) = Self::detect_components_and_variants(&file_mappings, &norm_entries);
+        let (components, variants) =
+            Self::detect_components_and_variants(&file_mappings, &norm_entries);
 
         ModProposal {
             archive_path: archive_path.to_string(),
@@ -213,13 +258,18 @@ impl ModDetector {
                     || f_low.contains("v1")
                     || f_low.contains("v2")
                 {
-                    folder_groups.entry(folder.to_string()).or_default().push(filename.clone());
+                    folder_groups
+                        .entry(folder.to_string())
+                        .or_default()
+                        .push(filename.clone());
                 }
             }
         }
 
         if folder_groups.len() >= 2 {
-            for (idx, (folder_name, files)) in folder_groups.into_iter().enumerate() {
+            let mut sorted_groups: Vec<_> = folder_groups.into_iter().collect();
+            sorted_groups.sort_by(|a, b| a.0.cmp(&b.0));
+            for (idx, (folder_name, files)) in sorted_groups.into_iter().enumerate() {
                 variants.push(ModVariant {
                     id: format!("var_{}", idx),
                     name: folder_name,
@@ -241,7 +291,8 @@ impl ModDetector {
         // Verificar si es un preset de ReShade
         let is_reshade = entries.iter().any(|(norm, fn_low)| {
             let l = fn_low.to_lowercase();
-            (l.ends_with(".ini") && (l.contains("reshade") || l.contains("fantasy") || l.contains("preset")))
+            (l.ends_with(".ini")
+                && (l.contains("reshade") || l.contains("fantasy") || l.contains("preset")))
                 || norm.to_lowercase().contains("reshade-shaders")
                 || l.ends_with(".fx")
                 || l.ends_with(".fxh")
@@ -264,7 +315,9 @@ impl ModDetector {
                         target_relative_path: format!("reshade-shaders/Shaders/{}", filename),
                         file_name: filename.clone(),
                     });
-                } else if l.ends_with(".dds") && (norm_l.contains("reshade") || norm_l.contains("textures")) {
+                } else if l.ends_with(".dds")
+                    && (norm_l.contains("reshade") || norm_l.contains("textures"))
+                {
                     file_mappings.push(FileMapping {
                         internal_path: norm.clone(),
                         target_relative_path: format!("reshade-shaders/Textures/{}", filename),
@@ -288,9 +341,9 @@ impl ModDetector {
                 || l == "dxgi.dll"
                 || l.ends_with(".asi")
         }) || clean_name.to_lowercase().contains("limit break")
-           || clean_name.to_lowercase().contains("limitbreak")
-           || clean_name.to_lowercase().contains("wax")
-           || clean_name.to_lowercase().contains("lodmod");
+            || clean_name.to_lowercase().contains("limitbreak")
+            || clean_name.to_lowercase().contains("wax")
+            || clean_name.to_lowercase().contains("lodmod");
 
         if is_plugin {
             *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
@@ -342,7 +395,11 @@ impl ModDetector {
             let is_in_correct_data_pl = norm.to_lowercase().contains("data/pl/");
 
             // 1. Trajes de 2B: pl000d, pl0000, pl001d, pl0010
-            if l.starts_with("pl000d.") || l.starts_with("pl0000.") || l.starts_with("pl001d.") || l.starts_with("pl0010.") {
+            if l.starts_with("pl000d.")
+                || l.starts_with("pl0000.")
+                || l.starts_with("pl001d.")
+                || l.starts_with("pl0010.")
+            {
                 *category_scores.entry("2B".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
@@ -354,7 +411,11 @@ impl ModDetector {
                 });
             }
             // 2. Trajes de A2: pl0100, pl010d, pl0110, pl011d
-            else if l.starts_with("pl010d.") || l.starts_with("pl0100.") || l.starts_with("pl011d.") || l.starts_with("pl0110.") {
+            else if l.starts_with("pl010d.")
+                || l.starts_with("pl0100.")
+                || l.starts_with("pl011d.")
+                || l.starts_with("pl0110.")
+            {
                 *category_scores.entry("A2".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
@@ -366,7 +427,11 @@ impl ModDetector {
                 });
             }
             // 3. Trajes de 9S: pl0200, pl020d, pl0210, pl021d
-            else if l.starts_with("pl020d.") || l.starts_with("pl0200.") || l.starts_with("pl021d.") || l.starts_with("pl0210.") {
+            else if l.starts_with("pl020d.")
+                || l.starts_with("pl0200.")
+                || l.starts_with("pl021d.")
+                || l.starts_with("pl0210.")
+            {
                 *category_scores.entry("9S".to_string()).or_insert(0.0) += 50.0;
                 if !is_in_correct_data_pl {
                     *has_flat_files = true;
@@ -400,12 +465,20 @@ impl ModDetector {
                 *category_scores.entry("Texture".to_string()).or_insert(0.0) += 5.0;
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
-                    target_relative_path: format!("SK_Res/inject/textures/NieRAutomata.exe/{}/{}", clean_name, filename),
+                    target_relative_path: format!(
+                        "SK_Res/inject/textures/NieRAutomata.exe/{}/{}",
+                        clean_name, filename
+                    ),
                     file_name: filename.clone(),
                 });
             }
             // 7. Imágenes de vista previa empaquetadas en el zip (preview.png, cover.jpg, etc.)
-            else if l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".webp") || l.ends_with(".bmp") {
+            else if l.ends_with(".png")
+                || l.ends_with(".jpg")
+                || l.ends_with(".jpeg")
+                || l.ends_with(".webp")
+                || l.ends_with(".bmp")
+            {
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: filename.clone(),
@@ -425,7 +498,11 @@ impl ModDetector {
         // 1. ReShade check
         let is_reshade = entries.iter().any(|(norm, fn_low)| {
             let l = fn_low.to_lowercase();
-            (l.ends_with(".ini") && (l.contains("reshade") || l.contains("preset") || l.contains("color") || l.contains("nier")))
+            (l.ends_with(".ini")
+                && (l.contains("reshade")
+                    || l.contains("preset")
+                    || l.contains("color")
+                    || l.contains("nier")))
                 || norm.to_lowercase().contains("reshade-shaders")
                 || l.ends_with(".fx")
                 || l.ends_with(".fxh")
@@ -448,7 +525,9 @@ impl ModDetector {
                         target_relative_path: format!("reshade-shaders/Shaders/{}", filename),
                         file_name: filename.clone(),
                     });
-                } else if l.ends_with(".dds") && (norm_l.contains("reshade") || norm_l.contains("textures")) {
+                } else if l.ends_with(".dds")
+                    && (norm_l.contains("reshade") || norm_l.contains("textures"))
+                {
                     file_mappings.push(FileMapping {
                         internal_path: norm.clone(),
                         target_relative_path: format!("reshade-shaders/Textures/{}", filename),
@@ -462,15 +541,29 @@ impl ModDetector {
         // 2. Plugins / Special K check (dxgi.dll, dinput8.dll, *.asi)
         let is_plugin = entries.iter().any(|(_norm, fn_low)| {
             let l = fn_low.to_lowercase();
-            l == "dxgi.dll" || l == "dinput8.dll" || l == "specialk64.dll" || l.ends_with(".asi") || l == "dxgi.ini"
+            l == "dxgi.dll"
+                || l == "dinput8.dll"
+                || l == "specialk64.dll"
+                || l.ends_with(".asi")
+                || l == "dxgi.ini"
         });
 
         if is_plugin {
             *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 100.0;
             for (norm, filename) in entries {
                 let l = filename.to_lowercase();
-                if l == "dxgi.dll" || l == "dinput8.dll" || l == "specialk64.dll" || l.ends_with(".asi") || l.ends_with(".dll") || l.ends_with(".ini") {
-                    let target_name = if l == "specialk64.dll" { "dxgi.dll".to_string() } else { filename.clone() };
+                if l == "dxgi.dll"
+                    || l == "dinput8.dll"
+                    || l == "specialk64.dll"
+                    || l.ends_with(".asi")
+                    || l.ends_with(".dll")
+                    || l.ends_with(".ini")
+                {
+                    let target_name = if l == "specialk64.dll" {
+                        "dxgi.dll".to_string()
+                    } else {
+                        filename.clone()
+                    };
                     file_mappings.push(FileMapping {
                         internal_path: norm.clone(),
                         target_relative_path: target_name.clone(),
@@ -491,7 +584,10 @@ impl ModDetector {
                 *category_scores.entry("Texture".to_string()).or_insert(0.0) += 15.0;
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
-                    target_relative_path: format!("SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe/{}/{}", clean_name, filename),
+                    target_relative_path: format!(
+                        "SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe/{}/{}",
+                        clean_name, filename
+                    ),
                     file_name: filename.clone(),
                 });
             }
@@ -508,7 +604,10 @@ impl ModDetector {
                 });
             }
             // Player / Animaciones (pl*.*, data/pl)
-            else if (l.starts_with("pl") && (l.ends_with(".dat") || l.ends_with(".dtt") || l.ends_with(".arc"))) || norm_l.contains("/pl/") {
+            else if (l.starts_with("pl")
+                && (l.ends_with(".dat") || l.ends_with(".dtt") || l.ends_with(".arc")))
+                || norm_l.contains("/pl/")
+            {
                 *category_scores.entry("Pl".to_string()).or_insert(0.0) += 25.0;
                 if !norm_l.contains("data/pl") {
                     *has_flat_files = true;
@@ -520,7 +619,13 @@ impl ModDetector {
                 });
             }
             // Personajes / Modelos (data/chr, chr*, nier, kaine, emil, papa, etc.)
-            else if norm_l.contains("chr") || l.starts_with("chr") || norm_l.contains("nier") || norm_l.contains("kaine") || norm_l.contains("emil") || norm_l.contains("papa") {
+            else if norm_l.contains("chr")
+                || l.starts_with("chr")
+                || norm_l.contains("nier")
+                || norm_l.contains("kaine")
+                || norm_l.contains("emil")
+                || norm_l.contains("papa")
+            {
                 *category_scores.entry("Chr".to_string()).or_insert(0.0) += 30.0;
                 if !norm_l.contains("data/chr") {
                     *has_flat_files = true;
@@ -541,7 +646,12 @@ impl ModDetector {
                 });
             }
             // Imágenes de vista previa
-            else if l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".webp") || l.ends_with(".bmp") {
+            else if l.ends_with(".png")
+                || l.ends_with(".jpg")
+                || l.ends_with(".jpeg")
+                || l.ends_with(".webp")
+                || l.ends_with(".bmp")
+            {
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
                     target_relative_path: filename.clone(),
@@ -597,7 +707,9 @@ impl ModDetector {
     ) {
         for (norm, filename) in entries {
             let l = filename.to_lowercase();
-            if l.starts_with("c") && (l.ends_with(".dcx") || l.ends_with(".chrbnd") || l.ends_with(".chrbnd.dcx")) {
+            if l.starts_with("c")
+                && (l.ends_with(".dcx") || l.ends_with(".chrbnd") || l.ends_with(".chrbnd.dcx"))
+            {
                 *category_scores.entry("Chr".to_string()).or_insert(0.0) += 10.0;
                 if !norm.contains("mod/chr") {
                     *has_flat_files = true;
@@ -607,7 +719,9 @@ impl ModDetector {
                     target_relative_path: format!("mod/chr/{}", filename),
                     file_name: filename.clone(),
                 });
-            } else if l.starts_with("wp") && (l.ends_with(".dcx") || l.ends_with(".partsbnd") || l.ends_with(".partsbnd.dcx")) {
+            } else if l.starts_with("wp")
+                && (l.ends_with(".dcx") || l.ends_with(".partsbnd") || l.ends_with(".partsbnd.dcx"))
+            {
                 *category_scores.entry("Parts".to_string()).or_insert(0.0) += 10.0;
                 if !norm.contains("mod/parts") {
                     *has_flat_files = true;
@@ -621,6 +735,108 @@ impl ModDetector {
         }
     }
 
+    fn analyze_alice_entries(
+        entries: &[(String, String)],
+        clean_name: &str,
+        profile: &GameProfile,
+        category_scores: &mut HashMap<String, f32>,
+        file_mappings: &mut Vec<FileMapping>,
+        _has_flat_files: &mut bool,
+    ) {
+        let is_reshade = entries.iter().any(|(_norm, fn_low)| {
+            let l = fn_low.to_lowercase();
+            l.ends_with(".fx") || l.ends_with(".fxh") || l == "reshade.ini"
+        }) || clean_name.to_lowercase().contains("reshade");
+
+        if is_reshade {
+            *category_scores.entry("ReShade".to_string()).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let l = filename.to_lowercase();
+                let norm_l = norm.to_lowercase();
+                if l.ends_with(".ini") && !l.starts_with("readme") {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: filename.clone(),
+                        file_name: filename.clone(),
+                    });
+                } else if l.ends_with(".fx") || l.ends_with(".fxh") {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: format!("reshade-shaders/Shaders/{}", filename),
+                        file_name: filename.clone(),
+                    });
+                } else if l.ends_with(".dds")
+                    && (norm_l.contains("reshade") || norm_l.contains("textures"))
+                {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: format!("reshade-shaders/Textures/{}", filename),
+                        file_name: filename.clone(),
+                    });
+                } else {
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: filename.clone(),
+                        file_name: filename.clone(),
+                    });
+                }
+            }
+            return;
+        }
+
+        for (norm, filename) in entries {
+            let l = filename.to_lowercase();
+            let norm_l = norm.to_lowercase();
+
+            if l.ends_with(".upk") {
+                *category_scores.entry("Packages".to_string()).or_insert(0.0) += 20.0;
+                let rel = if let Some(pos) = norm_l.find("cookedpc/") {
+                    norm[pos + 9..].to_string()
+                } else {
+                    filename.clone()
+                };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("AliceGame/CookedPC/{}", rel),
+                    file_name: filename.clone(),
+                });
+            } else if l.ends_with(".tpf") || l.ends_with(".def") || l == "texmod.exe" {
+                *category_scores.entry("TexMod".to_string()).or_insert(0.0) += 20.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("Binaries/Win32/{}", filename),
+                    file_name: filename.clone(),
+                });
+            } else if l.ends_with(".ini") {
+                *category_scores.entry("Config".to_string()).or_insert(0.0) += 15.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("AliceGame/Config/{}", filename),
+                    file_name: filename.clone(),
+                });
+            } else if l.ends_with(".dll") || l.ends_with(".asi") {
+                *category_scores.entry("Plugins".to_string()).or_insert(0.0) += 20.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("Binaries/Win32/{}", filename),
+                    file_name: filename.clone(),
+                });
+            } else {
+                let first_cat = profile
+                    .categories
+                    .first()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| "Packages".to_string());
+                *category_scores.entry(first_cat).or_insert(0.0) += 1.0;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: filename.clone(),
+                    file_name: filename.clone(),
+                });
+            }
+        }
+    }
+
     fn analyze_generic_entries(
         entries: &[(String, String)],
         profile: &GameProfile,
@@ -628,14 +844,30 @@ impl ModDetector {
         file_mappings: &mut Vec<FileMapping>,
         _has_flat_files: &mut bool,
     ) {
-        let first_cat = profile.categories.first().cloned();
         for (norm, filename) in entries {
-            if let Some(cat) = &first_cat {
-                *category_scores.entry(cat.id.clone()).or_insert(0.0) += 5.0;
-                let target = if cat.target_dir.is_empty() {
+            let l = filename.to_lowercase();
+            let mut matched_cat = None;
+
+            for cat in &profile.categories {
+                for pat in &cat.file_patterns {
+                    let pat_clean = pat.trim_start_matches('*').to_lowercase();
+                    if l.ends_with(&pat_clean) {
+                        matched_cat = Some(cat.clone());
+                        break;
+                    }
+                }
+                if matched_cat.is_some() {
+                    break;
+                }
+            }
+
+            let cat = matched_cat.or_else(|| profile.categories.first().cloned());
+            if let Some(c) = cat {
+                *category_scores.entry(c.id.clone()).or_insert(0.0) += 5.0;
+                let target = if c.target_dir.is_empty() {
                     filename.clone()
                 } else {
-                    format!("{}/{}", cat.target_dir, filename)
+                    format!("{}/{}", c.target_dir, filename)
                 };
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),

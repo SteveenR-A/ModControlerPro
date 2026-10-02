@@ -70,27 +70,50 @@ impl AdoptionEngine {
             let data_pl = game_dir.join("data").join("pl");
 
             if data_chr.exists() {
-                Self::scan_loose_directory(&data_chr, "Chr", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&data_chr, "Chr", &[], &managed_files, &mut groups, &game_dir, profile);
             }
             if data_wp.exists() {
-                Self::scan_loose_directory(&data_wp, "Weapon", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&data_wp, "Weapon", &[], &managed_files, &mut groups, &game_dir, profile);
             }
             if data_pl.exists() {
-                Self::scan_loose_directory(&data_pl, "Pl", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&data_pl, "Pl", &[], &managed_files, &mut groups, &game_dir, profile);
             }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = game_dir.join("b1").join("Content").join("Paks").join("~mods");
             if mods_dir.exists() {
-                Self::scan_loose_directory(&mods_dir, "Paks", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&mods_dir, "Paks", &[], &managed_files, &mut groups, &game_dir, profile);
             }
         } else if profile.id == "elden_ring" {
             let chr_dir = game_dir.join("mod").join("chr");
             let parts_dir = game_dir.join("mod").join("parts");
             if chr_dir.exists() {
-                Self::scan_loose_directory(&chr_dir, "Chr", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&chr_dir, "Chr", &[], &managed_files, &mut groups, &game_dir, profile);
             }
             if parts_dir.exists() {
-                Self::scan_loose_directory(&parts_dir, "Parts", &managed_files, &mut groups, &game_dir);
+                Self::scan_loose_directory(&parts_dir, "Parts", &[], &managed_files, &mut groups, &game_dir, profile);
+            }
+        } else if profile.id == "alice_madness_returns" {
+            // En Alice: Madness Returns, solo escaneamos archivos no oficiales en Binaries/Win32 (como .tpf de TexMod)
+            let win32_dir = game_dir.join("Binaries").join("Win32");
+            if win32_dir.exists() {
+                Self::scan_alice_win32(&win32_dir, &managed_files, &mut groups, &game_dir, profile);
+            }
+        } else {
+            for cat in &profile.categories {
+                if !cat.target_dir.is_empty() {
+                    let cat_dir = game_dir.join(&cat.target_dir);
+                    if cat_dir.exists() {
+                        Self::scan_loose_directory(
+                            &cat_dir,
+                            &cat.id,
+                            &cat.file_patterns,
+                            &managed_files,
+                            &mut groups,
+                            &game_dir,
+                            profile,
+                        );
+                    }
+                }
             }
         }
 
@@ -146,6 +169,7 @@ impl AdoptionEngine {
             ..Default::default()
         };
 
+        super::installer::ModInstaller::register_adopted(profile, &mod_item)?;
         catalog.add_or_update(mod_item.clone());
         let cat_path = profile.get_library_dir().join("catalog.json");
         catalog.save(&cat_path)?;
@@ -265,12 +289,58 @@ impl AdoptionEngine {
         }
     }
 
-    fn scan_loose_directory(
-        dir: &Path,
-        category: &str,
+    fn scan_alice_win32(
+        win32_dir: &Path,
         managed_files: &HashSet<String>,
         groups: &mut Vec<UntrackedModGroup>,
         game_dir: &Path,
+        profile: &GameProfile,
+    ) {
+        if let Ok(entries) = fs::read_dir(win32_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    let fn_low = fn_str.to_lowercase();
+
+                    if managed_files.contains(&fn_low) || Self::is_protected_game_file(fn_str, profile) {
+                        continue;
+                    }
+
+                    // En Alice: Madness Returns solo los mods de TexMod (.tpf, .def, TexMod.exe) son seguros para adopción
+                    if fn_low.ends_with(".tpf") || fn_low.ends_with(".def") || fn_low == "texmod.exe" {
+                        let meta = p.metadata().ok();
+                        let size = meta.map(|m| m.len()).unwrap_or(0);
+                        let rel = p.strip_prefix(game_dir).unwrap_or(&p).to_string_lossy().to_string();
+                        let file = UntrackedFile {
+                            file_name: fn_str.to_string(),
+                            full_path: p.to_string_lossy().to_string(),
+                            size_bytes: size,
+                            relative_game_path: rel,
+                        };
+
+                        let clean_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(fn_str);
+                        groups.push(UntrackedModGroup {
+                            group_id: format!("alice_texmod_{}", fn_low),
+                            suggested_name: clean_stem.to_string(),
+                            suggested_category: "TexMod".to_string(),
+                            files: vec![file],
+                            total_size_bytes: size,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn scan_loose_directory(
+        dir: &Path,
+        category: &str,
+        patterns: &[String],
+        managed_files: &HashSet<String>,
+        groups: &mut Vec<UntrackedModGroup>,
+        game_dir: &Path,
+        profile: &GameProfile,
     ) {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
@@ -279,7 +349,10 @@ impl AdoptionEngine {
                     let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                     let fn_low = fn_str.to_lowercase();
 
-                    if !managed_files.contains(&fn_low) {
+                    if !managed_files.contains(&fn_low)
+                        && !Self::is_protected_game_file(fn_str, profile)
+                        && Self::matches_pattern(fn_str, patterns)
+                    {
                         let meta = p.metadata().ok();
                         let size = meta.map(|m| m.len()).unwrap_or(0);
                         let rel = p.strip_prefix(game_dir).unwrap_or(&p).to_string_lossy().to_string();
@@ -302,5 +375,58 @@ impl AdoptionEngine {
                 }
             }
         }
+    }
+
+    pub fn matches_pattern(filename: &str, patterns: &[String]) -> bool {
+        if patterns.is_empty() {
+            return true;
+        }
+        let l = filename.to_lowercase();
+        for pat in patterns {
+            let pat_clean = pat.trim_start_matches('*').to_lowercase();
+            if pat_clean == ".*" || pat_clean == "*" {
+                return true;
+            }
+            if l.ends_with(&pat_clean) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn is_protected_game_file(file_name: &str, profile: &GameProfile) -> bool {
+        let lower = file_name.to_lowercase();
+        for proc in &profile.process_names {
+            if lower == proc.to_lowercase() {
+                return true;
+            }
+        }
+        if let Some(ref direct_exe) = profile.direct_executable {
+            if let Some(exe_name) = Path::new(direct_exe).file_name().and_then(|s| s.to_str()) {
+                if lower == exe_name.to_lowercase() {
+                    return true;
+                }
+            }
+        }
+        const SYSTEM_AND_ENGINE_BINARIES: &[&str] = &[
+            "binkw32.dll", "bink2w64.dll", "steam_api.dll", "steam_api64.dll",
+            "physxcore.dll", "physxdevice.dll", "physxextensions.dll", "physxcooking.dll",
+            "nxcharacter.dll", "apexframework_x86.dll", "apex_clothing_x86.dll",
+            "apex_destructible_x86.dll", "apex_clothing_legacy_x86.dll", "apex_destructible_legacy_x86.dll",
+            "cudart.dll", "cudart32_30_9.dll", "dbghelp.dll", "ogg.dll", "vorbis.dll",
+            "vorbisenc.dll", "vorbisfile.dll", "msvcr100.dll", "msvcp100.dll",
+            "msvcr120.dll", "msvcp120.dll", "vcruntime140.dll", "kernel32.dll",
+            "user32.dll", "gdi32.dll", "shell32.dll", "ole32.dll", "d3dx9_43.dll"
+        ];
+        if SYSTEM_AND_ENGINE_BINARIES.contains(&lower.as_str()) {
+            return true;
+        }
+        if lower.starts_with("default") && lower.ends_with(".ini") {
+            return true;
+        }
+        if lower.ends_with(".u") || lower.ends_with(".tfc") {
+            return true;
+        }
+        false
     }
 }

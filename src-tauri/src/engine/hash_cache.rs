@@ -21,6 +21,8 @@ fn default_source_type() -> SourceType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
     pub mtime: u64,
+    #[serde(default)]
+    pub mtime_nanos: u32,
     pub size: u64,
     pub md5: String,
     #[serde(default = "default_source_type")]
@@ -58,19 +60,16 @@ impl HashCache {
 
         let metadata = fs::metadata(file_path).ok()?;
         let size = metadata.len();
-        let mtime = metadata
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs();
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let mtime = modified.as_secs();
+        let mtime_nanos = modified.subsec_nanos();
 
         let key = file_path.to_string_lossy().to_string();
 
         {
             let guard = self.entries.read().ok()?;
             if let Some(entry) = guard.get(&key) {
-                if entry.mtime == mtime && entry.size == size {
+                if entry.mtime == mtime && entry.mtime_nanos == mtime_nanos && entry.size == size {
                     return Some(entry.md5.clone());
                 }
             }
@@ -94,6 +93,7 @@ impl HashCache {
 
         let entry = CacheEntry {
             mtime,
+            mtime_nanos,
             size,
             md5: digest.clone(),
             source: SourceType::Orphan,
@@ -128,7 +128,7 @@ impl HashCache {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(entries) {
-            let _ = fs::write(&self.cache_path, json);
+            let _ = super::storage::atomic_write(&self.cache_path, json.as_bytes());
         }
     }
 }

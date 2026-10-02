@@ -22,15 +22,27 @@ fn test_installer_activation_and_safe_reset() {
 
     // Archivo oficial del juego que NUNCA debe tocarse
     let cpk_file = fake_game_dir.join("data000.cpk");
-    File::create(&cpk_file).unwrap().write_all(b"OFFICIAL CPK").unwrap();
+    File::create(&cpk_file)
+        .unwrap()
+        .write_all(b"OFFICIAL CPK")
+        .unwrap();
 
     // Simular mod en biblioteca
     let mod_lucia_dir = fake_library_dir.join("2B").join("PGR Lucia");
     fs::create_dir_all(&mod_lucia_dir).unwrap();
-    File::create(mod_lucia_dir.join("pl000d.dat")).unwrap().write_all(b"LUCIA DAT").unwrap();
-    File::create(mod_lucia_dir.join("pl000d.dtt")).unwrap().write_all(b"LUCIA DTT").unwrap();
+    File::create(mod_lucia_dir.join("pl000d.dat"))
+        .unwrap()
+        .write_all(b"LUCIA DAT")
+        .unwrap();
+    File::create(mod_lucia_dir.join("pl000d.dtt"))
+        .unwrap()
+        .write_all(b"LUCIA DTT")
+        .unwrap();
 
-    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_automata").unwrap();
+    let mut profile = get_default_profiles(root_path)
+        .into_iter()
+        .find(|p| p.id == "nier_automata")
+        .unwrap();
     profile.game_path = fake_game_dir.to_string_lossy().to_string();
     profile.library_path = fake_library_dir.to_string_lossy().to_string();
 
@@ -73,7 +85,7 @@ fn test_installer_activation_and_safe_reset() {
 }
 
 #[test]
-fn test_nier_slot_directory_collision_recovery() {
+fn test_nier_slot_directory_collision_preserves_unexpected_data() {
     let temp_root = tempdir().unwrap();
     let root_path = temp_root.path();
 
@@ -88,15 +100,27 @@ fn test_nier_slot_directory_collision_recovery() {
     let rogue_dir2 = data_pl.join("pl010d.dtt");
     fs::create_dir_all(&rogue_dir1).unwrap();
     fs::create_dir_all(&rogue_dir2).unwrap();
-    File::create(rogue_dir1.join("nested.dat")).unwrap().write_all(b"ROGUE").unwrap();
+    File::create(rogue_dir1.join("nested.dat"))
+        .unwrap()
+        .write_all(b"ROGUE")
+        .unwrap();
 
     // Simular mod de A2 en biblioteca
     let mod_yurie_dir = fake_library_dir.join("A2").join("Yurie");
     fs::create_dir_all(&mod_yurie_dir).unwrap();
-    File::create(mod_yurie_dir.join("pl010d.dat")).unwrap().write_all(b"YURIE DAT").unwrap();
-    File::create(mod_yurie_dir.join("pl010d.dtt")).unwrap().write_all(b"YURIE DTT").unwrap();
+    File::create(mod_yurie_dir.join("pl010d.dat"))
+        .unwrap()
+        .write_all(b"YURIE DAT")
+        .unwrap();
+    File::create(mod_yurie_dir.join("pl010d.dtt"))
+        .unwrap()
+        .write_all(b"YURIE DTT")
+        .unwrap();
 
-    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_automata").unwrap();
+    let mut profile = get_default_profiles(root_path)
+        .into_iter()
+        .find(|p| p.id == "nier_automata")
+        .unwrap();
     profile.game_path = fake_game_dir.to_string_lossy().to_string();
     profile.library_path = fake_library_dir.to_string_lossy().to_string();
 
@@ -116,17 +140,11 @@ fn test_nier_slot_directory_collision_recovery() {
         ..Default::default()
     });
 
-    // Activar Mod: debe limpiar las carpetas erróneas y copiar los archivos reales correctamente
-    let res = ModInstaller::activate_mod(&profile, &catalog, "A2", "Yurie").unwrap();
-    assert!(res.success);
-    assert_eq!(res.files_affected, 2);
-
-    let installed_dat = data_pl.join("pl010d.dat");
-    let installed_dtt = data_pl.join("pl010d.dtt");
-    assert!(installed_dat.is_file());
-    assert!(installed_dtt.is_file());
-    assert_eq!(fs::read(&installed_dat).unwrap(), b"YURIE DAT");
-    assert_eq!(fs::read(&installed_dtt).unwrap(), b"YURIE DTT");
+    // An unexpected directory may contain user data; refuse the whole deployment.
+    assert!(ModInstaller::activate_mod(&profile, &catalog, "A2", "Yurie").is_err());
+    assert!(rogue_dir1.is_dir());
+    assert_eq!(fs::read(rogue_dir1.join("nested.dat")).unwrap(), b"ROGUE");
+    assert!(rogue_dir2.is_dir());
 }
 
 #[test]
@@ -146,14 +164,23 @@ fn test_replicant_installer_activation_and_safe_reset() {
 
     // Archivo oficial del juego que NUNCA debe ser eliminado por el Safe Reset
     let official_arc = data_dir.join("common.arc");
-    File::create(&official_arc).unwrap().write_all(b"OFFICIAL BASE ARC ARCHIVE").unwrap();
+    File::create(&official_arc)
+        .unwrap()
+        .write_all(b"OFFICIAL BASE ARC ARCHIVE")
+        .unwrap();
 
     // Simular mod en biblioteca (Papa Nier)
     let mod_papanier_dir = fake_library_dir.join("Chr").join("Papa Nier");
     fs::create_dir_all(&mod_papanier_dir).unwrap();
-    File::create(mod_papanier_dir.join("chr0000.arc")).unwrap().write_all(b"PAPANIER ARC").unwrap();
+    File::create(mod_papanier_dir.join("chr0000.arc"))
+        .unwrap()
+        .write_all(b"PAPANIER ARC")
+        .unwrap();
 
-    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_replicant").unwrap();
+    let mut profile = get_default_profiles(root_path)
+        .into_iter()
+        .find(|p| p.id == "nier_replicant")
+        .unwrap();
     profile.game_path = fake_game_dir.to_string_lossy().to_string();
     profile.library_path = fake_library_dir.to_string_lossy().to_string();
 
@@ -178,7 +205,10 @@ fn test_replicant_installer_activation_and_safe_reset() {
     assert!(res.success);
     assert_eq!(res.files_affected, 1);
     assert!(data_chr.join("chr0000.arc").exists());
-    assert_eq!(fs::read(data_chr.join("chr0000.arc")).unwrap(), b"PAPANIER ARC");
+    assert_eq!(
+        fs::read(data_chr.join("chr0000.arc")).unwrap(),
+        b"PAPANIER ARC"
+    );
 
     // 2. Safe Vanilla Reset
     let reset_res = ModInstaller::safe_vanilla_reset(&profile).unwrap();
@@ -190,11 +220,14 @@ fn test_replicant_installer_activation_and_safe_reset() {
 
     // Comprobar que el archivo oficial .arc SIGUE 100% INTACTO
     assert!(official_arc.exists());
-    assert_eq!(fs::read(&official_arc).unwrap(), b"OFFICIAL BASE ARC ARCHIVE");
+    assert_eq!(
+        fs::read(&official_arc).unwrap(),
+        b"OFFICIAL BASE ARC ARCHIVE"
+    );
 }
 
 #[test]
-fn test_nier_limit_break_activation_backup_and_restore() {
+fn test_nier_limit_break_cannot_replace_official_executable() {
     let temp_root = tempdir().unwrap();
     let root_path = temp_root.path();
 
@@ -204,14 +237,23 @@ fn test_nier_limit_break_activation_backup_and_restore() {
 
     // 1. Crear el NieRAutomata.exe oficial
     let official_exe = fake_game_dir.join("NieRAutomata.exe");
-    File::create(&official_exe).unwrap().write_all(b"OFFICIAL STEAM EXE").unwrap();
+    File::create(&official_exe)
+        .unwrap()
+        .write_all(b"OFFICIAL STEAM EXE")
+        .unwrap();
 
     // 2. Simular mod de Wolf's Limit Break en Plugins
     let mod_limit_dir = fake_library_dir.join("Plugins").join("Wolf's Limit Break");
     fs::create_dir_all(&mod_limit_dir).unwrap();
-    File::create(mod_limit_dir.join("NieRAutomata.exe")).unwrap().write_all(b"PATCHED LIMIT BREAK EXE").unwrap();
+    File::create(mod_limit_dir.join("NieRAutomata.exe"))
+        .unwrap()
+        .write_all(b"PATCHED LIMIT BREAK EXE")
+        .unwrap();
 
-    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "nier_automata").unwrap();
+    let mut profile = get_default_profiles(root_path)
+        .into_iter()
+        .find(|p| p.id == "nier_automata")
+        .unwrap();
     profile.game_path = fake_game_dir.to_string_lossy().to_string();
     profile.library_path = fake_library_dir.to_string_lossy().to_string();
 
@@ -231,20 +273,16 @@ fn test_nier_limit_break_activation_backup_and_restore() {
         ..Default::default()
     });
 
-    // Activar el mod
-    let act_res = ModInstaller::activate_mod(&profile, &catalog, "Plugins", "Wolf's Limit Break").unwrap();
-    assert!(act_res.success);
-
-    // Debe existir el backup del vanilla
-    let backup_exe = fake_game_dir.join("NieRAutomata.exe.vanilla_backup");
-    assert!(backup_exe.exists());
-    assert_eq!(fs::read(&backup_exe).unwrap(), b"OFFICIAL STEAM EXE");
-
-    // Y el ejecutable activo ahora es el parcheado
-    assert_eq!(fs::read(&official_exe).unwrap(), b"PATCHED LIMIT BREAK EXE");
-
-    // Desactivar el mod: debe restaurar el vanilla sin borrar el ejecutable
-    let deact_res = ModInstaller::deactivate_mod(&profile, &catalog, "Plugins", "Wolf's Limit Break").unwrap();
-    assert!(deact_res.success);
+    assert!(
+        ModInstaller::activate_mod(&profile, &catalog, "Plugins", "Wolf's Limit Break").is_err()
+    );
+    assert_eq!(fs::read(&official_exe).unwrap(), b"OFFICIAL STEAM EXE");
+    // Even an old backup must not replace the current official executable during reset.
+    fs::write(
+        fake_game_dir.join("NieRAutomata.exe.vanilla_backup"),
+        b"OUTDATED BACKUP",
+    )
+    .unwrap();
+    ModInstaller::safe_vanilla_reset(&profile).unwrap();
     assert_eq!(fs::read(&official_exe).unwrap(), b"OFFICIAL STEAM EXE");
 }

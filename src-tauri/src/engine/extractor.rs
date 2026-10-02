@@ -1,10 +1,10 @@
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::error::AppError;
 use super::detector::FileMapping;
+use super::storage::{atomic_copy, checked_join};
+use crate::error::AppError;
 
 pub struct Extractor;
 
@@ -61,10 +61,15 @@ impl Extractor {
 
         if ext == "7z" {
             let mut entries = Vec::new();
-            sevenz_rust::decompress_file_with_extract_fn(archive_path, "", |entry, _reader, _dest| {
-                entries.push(entry.name().to_string());
-                Ok(true)
-            }).map_err(|e| AppError::Archive(format!("Error leyendo 7z: {}", e)))?;
+            sevenz_rust::decompress_file_with_extract_fn(
+                archive_path,
+                "",
+                |entry, _reader, _dest| {
+                    entries.push(entry.name().to_string());
+                    Ok(true)
+                },
+            )
+            .map_err(|e| AppError::Archive(format!("Error leyendo 7z: {}", e)))?;
             return Ok(entries);
         }
 
@@ -101,109 +106,148 @@ impl Extractor {
         dest_dir: &Path,
         mappings: &[FileMapping],
     ) -> Result<Vec<PathBuf>, AppError> {
+        if mappings.is_empty() {
+            return Err(AppError::Archive("No hay archivos seleccionados".into()));
+        }
         fs::create_dir_all(dest_dir)?;
+        let staging = tempfile::tempdir_in(dest_dir)?;
         let ext = archive_path
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-
-        let mut extracted_files = Vec::new();
-
+        let mut outputs = Vec::new();
+        let mut names = std::collections::HashSet::new();
+        for mapping in mappings {
+            let duplicate = mappings
+                .iter()
+                .filter(|m| m.file_name.eq_ignore_ascii_case(&mapping.file_name))
+                .count()
+                > 1;
+            let structured = mapping
+                .target_relative_path
+                .to_lowercase()
+                .starts_with("wax/")
+                || mapping
+                    .target_relative_path
+                    .to_lowercase()
+                    .starts_with("reshade-shaders/");
+            let relative = if duplicate {
+                &mapping.internal_path
+            } else if structured {
+                &mapping.target_relative_path
+            } else {
+                &mapping.file_name
+            };
+            if !names.insert(relative.to_lowercase()) {
+                return Err(AppError::Archive(format!(
+                    "Destino duplicado en el archivo: {relative}"
+                )));
+            }
+            outputs.push((
+                mapping,
+                checked_join(staging.path(), relative)?,
+                checked_join(dest_dir, relative)?,
+            ));
+        }
+        let mut extracted = std::collections::HashSet::new();
+        let entries = Self::list_archive_entries(archive_path)?;
+        for mapping in mappings {
+            if !entries
+                .iter()
+                .any(|e| e.replace('\\', "/") == mapping.internal_path.replace('\\', "/"))
+            {
+                return Err(AppError::Archive(format!(
+                    "Entrada no encontrada: {}",
+                    mapping.internal_path
+                )));
+            }
+        }
         if ext == "zip" {
-            let file = File::open(archive_path)?;
-            let mut archive = zip::ZipArchive::new(file)?;
-
-            for mapping in mappings {
-                // Buscar la entrada exacta
-                for i in 0..archive.len() {
-                    let mut entry = archive.by_index(i)?;
-                    let norm_entry = entry.name().replace('\\', "/");
-                    if norm_entry == mapping.internal_path || norm_entry.ends_with(&mapping.file_name) {
-                        let outpath = dest_dir.join(&mapping.file_name);
-                        if let Some(p) = outpath.parent() {
-                            fs::create_dir_all(p)?;
-                        }
-                        let mut outfile = File::create(&outpath)?;
-                        std::io::copy(&mut entry, &mut outfile)?;
-                        extracted_files.push(outpath);
-                        break;
-                    }
-                }
+            let mut archive = zip::ZipArchive::new(File::open(archive_path)?)?;
+            for (mapping, staged, _) in &outputs {
+                let index = (0..archive.len())
+                    .find(|i| {
+                        archive
+                            .by_index(*i)
+                            .map(|e| {
+                                e.name().replace('\\', "/")
+                                    == mapping.internal_path.replace('\\', "/")
+                            })
+                            .unwrap_or(false)
+                    })
+                    .ok_or_else(|| {
+                        AppError::Archive(format!(
+                            "Entrada no encontrada: {}",
+                            mapping.internal_path
+                        ))
+                    })?;
+                let mut entry = archive.by_index(index)?;
+                fs::create_dir_all(staged.parent().unwrap())?;
+                std::io::copy(&mut entry, &mut File::create(staged)?)?;
+                extracted.insert(mapping.internal_path.replace('\\', "/"));
             }
-            return Ok(extracted_files);
-        }
-
-        // Para 7z o RAR usamos 7z o sevenz-rust
-        if ext == "7z" {
-            let res = sevenz_rust::decompress_file_with_extract_fn(archive_path, dest_dir, |entry, reader, _dest| {
-                let entry_name = entry.name().replace('\\', "/");
-                for mapping in mappings {
-                    if entry_name == mapping.internal_path || entry_name.ends_with(&mapping.file_name) {
-                        let outpath = dest_dir.join(&mapping.file_name);
-                        if let Some(p) = outpath.parent() {
-                            let _ = fs::create_dir_all(p);
+        } else if ext == "7z" {
+            sevenz_rust::decompress_file_with_extract_fn(
+                archive_path,
+                staging.path(),
+                |entry, reader, _| {
+                    let name = entry.name().replace('\\', "/");
+                    for (mapping, staged, _) in &outputs {
+                        if name == mapping.internal_path.replace('\\', "/") {
+                            fs::create_dir_all(staged.parent().unwrap())?;
+                            std::io::copy(reader, &mut File::create(staged)?)?;
+                            extracted.insert(name.clone());
+                            break;
                         }
-                        if let Ok(mut out) = File::create(&outpath) {
-                            let mut buf = Vec::new();
-                            if reader.read_to_end(&mut buf).is_ok() {
-                                let _ = out.write_all(&buf);
-                            }
-                        }
-                        break;
                     }
+                    Ok(true)
+                },
+            )
+            .map_err(|e| AppError::Archive(format!("Error extrayendo 7z: {e}")))?;
+        } else {
+            let binary = Self::find_7z_binary()
+                .ok_or_else(|| AppError::Archive("7-Zip no encontrado".into()))?;
+            for (mapping, staged, _) in &outputs {
+                // Exact path, wildcard expansion disabled, one entry per invocation.
+                let output = Command::new(&binary)
+                    .arg("x")
+                    .arg("-so")
+                    .arg("-spd")
+                    .arg(archive_path)
+                    .arg(&mapping.internal_path)
+                    .output()?;
+                if !output.status.success() {
+                    return Err(AppError::Archive(format!(
+                        "No se pudo extraer {}",
+                        mapping.internal_path
+                    )));
                 }
-                Ok(true)
-            });
-            if res.is_ok() {
-                for m in mappings {
-                    let p = dest_dir.join(&m.file_name);
-                    if p.exists() {
-                        extracted_files.push(p);
-                    }
-                }
-                return Ok(extracted_files);
-            }
-        }
-
-        // Fallback 7z CLI
-        if let Some(seven_zip) = Self::find_7z_binary() {
-            let mut cmd = Command::new(seven_zip);
-            cmd.arg("e")
-                .arg(archive_path)
-                .arg(format!("-o{}", dest_dir.to_string_lossy()))
-                .arg("-y")
-                .arg("-r");
-
-            for m in mappings {
-                cmd.arg(&m.file_name);
-            }
-
-            let output = cmd.output()?;
-            if output.status.success() {
-                for m in mappings {
-                    let p = dest_dir.join(&m.file_name);
-                    if p.exists() {
-                        extracted_files.push(p);
-                    }
-                }
-                return Ok(extracted_files);
+                fs::create_dir_all(staged.parent().unwrap())?;
+                fs::write(staged, output.stdout)?;
+                extracted.insert(mapping.internal_path.replace('\\', "/"));
             }
         }
-
-        Err(AppError::Archive(format!(
-            "No se pudieron extraer los archivos seleccionados de {}",
-            archive_path.display()
-        )))
+        for (mapping, _, _) in &outputs {
+            if !extracted.contains(&mapping.internal_path.replace('\\', "/")) {
+                return Err(AppError::Archive(format!(
+                    "Entrada no encontrada: {}",
+                    mapping.internal_path
+                )));
+            }
+        }
+        let mut files = Vec::new();
+        for (_, staged, target) in outputs {
+            atomic_copy(&staged, &target)?;
+            files.push(target);
+        }
+        Ok(files)
     }
 }
 
 fn dirs_fallback() -> Option<PathBuf> {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        Some(PathBuf::from(profile))
-    } else if let Ok(home) = std::env::var("HOME") {
-        Some(PathBuf::from(home))
-    } else {
-        None
-    }
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(PathBuf::from)
 }

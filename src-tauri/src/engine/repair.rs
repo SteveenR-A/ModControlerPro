@@ -62,7 +62,7 @@ impl ModRepairEngine {
         let result = Self::attempt_repair_item(profile, mod_item);
 
         if result.success {
-            let _ = catalog.save(cat_path);
+            catalog.save(cat_path)?;
         }
 
         Ok(result)
@@ -97,7 +97,7 @@ impl ModRepairEngine {
         }
 
         if repaired_count > 0 {
-            let _ = catalog.save(cat_path);
+            catalog.save(cat_path)?;
         }
 
         Ok(GameRepairSummary {
@@ -117,10 +117,7 @@ impl ModRepairEngine {
         // -------------------------------------------------------------
         // ESTRATEGIA 1: Reubicación / Detección de ruta existente en disco
         // -------------------------------------------------------------
-        let candidates = [
-            target_mod_dir.clone(),
-            lib_dir.join(&item.name),
-        ];
+        let candidates = [target_mod_dir.clone(), lib_dir.join(&item.name)];
 
         for cand in &candidates {
             if cand.is_dir() {
@@ -203,7 +200,9 @@ impl ModRepairEngine {
             mod_name: item.name.clone(),
             category: item.category.clone(),
             success: false,
-            message: "No se encontró el archivo fuente (.zip/.rar/.7z) ni archivos activos en el juego.".to_string(),
+            message:
+                "No se encontró el archivo fuente (.zip/.rar/.7z) ni archivos activos en el juego."
+                    .to_string(),
             recovered_from: "none".to_string(),
         }
     }
@@ -246,7 +245,9 @@ impl ModRepairEngine {
                                 .unwrap_or("")
                                 .to_lowercase();
                             let clean_stem = ModDetector::clean_mod_name(&stem).to_lowercase();
-                            if clean_stem.contains(&clean_target) || clean_target.contains(&clean_stem) {
+                            if clean_stem.contains(&clean_target)
+                                || clean_target.contains(&clean_stem)
+                            {
                                 return Some(path);
                             }
                         }
@@ -276,10 +277,10 @@ impl ModRepairEngine {
                 let norm = norm_entry.replace('\\', "/");
                 let fn_opt = norm.split('/').last();
                 if let Some(filename) = fn_opt {
-                    let is_mod_file = item
-                        .files
-                        .iter()
-                        .any(|f| f.eq_ignore_ascii_case(filename));
+                    let is_mod_file = item.files.iter().any(|f| {
+                        f.eq_ignore_ascii_case(filename)
+                            || f.replace('\\', "/").eq_ignore_ascii_case(&norm)
+                    });
                     let is_preview = filename.to_lowercase().starts_with("preview.")
                         || filename.ends_with(".png")
                         || filename.ends_with(".jpg")
@@ -299,11 +300,8 @@ impl ModRepairEngine {
 
         // Si mappings está vacío, recurrir al analizador heurístico según perfil
         if mappings.is_empty() {
-            let proposal = ModDetector::analyze_entries(
-                &entries,
-                profile,
-                &archive_path.to_string_lossy(),
-            );
+            let proposal =
+                ModDetector::analyze_entries(&entries, profile, &archive_path.to_string_lossy());
             mappings = proposal.file_mappings;
 
             // También asegurar imágenes de portada
@@ -316,7 +314,10 @@ impl ModRepairEngine {
                         || lower.ends_with(".jpg")
                         || lower.ends_with(".webp")
                     {
-                        if !mappings.iter().any(|m| m.file_name.eq_ignore_ascii_case(filename)) {
+                        if !mappings
+                            .iter()
+                            .any(|m| m.file_name.eq_ignore_ascii_case(filename))
+                        {
                             mappings.push(FileMapping {
                                 internal_path: norm.clone(),
                                 target_relative_path: filename.to_string(),
@@ -334,10 +335,17 @@ impl ModRepairEngine {
         if item.files.is_empty() {
             item.files = extracted
                 .iter()
-                .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
+                .filter_map(|p| {
+                    p.strip_prefix(dest_dir)
+                        .ok()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                })
                 .filter(|name| {
                     let l = name.to_lowercase();
-                    !l.starts_with("preview.") && !l.ends_with(".png") && !l.ends_with(".jpg") && !l.ends_with(".webp")
+                    !l.starts_with("preview.")
+                        && !l.ends_with(".png")
+                        && !l.ends_with(".jpg")
+                        && !l.ends_with(".webp")
                 })
                 .collect();
         }

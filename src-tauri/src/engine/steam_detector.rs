@@ -11,6 +11,7 @@ pub struct SteamGameDetected {
     pub path: String,
     pub is_installed: bool,
     pub matched_profile_id: Option<String>,
+    pub image_url: Option<String>,
 }
 
 pub struct SteamDetector;
@@ -82,7 +83,10 @@ impl SteamDetector {
         if let Ok(content) = fs::read_to_string(&vdf_path) {
             let parsed_libs = Self::parse_library_folders_vdf(&content);
             for lib in parsed_libs {
-                if !libraries.contains(&lib) && lib.exists() {
+                let already_present = libraries.iter().any(|existing| {
+                    existing.to_string_lossy().eq_ignore_ascii_case(&lib.to_string_lossy())
+                });
+                if !already_present && lib.exists() {
                     libraries.push(lib);
                 }
             }
@@ -108,7 +112,7 @@ impl SteamDetector {
                 if let Some(path_str) = parts.iter().find(|s| s.contains(":\\") || s.contains(":/")) {
                     let sanitized = path_str.replace("\\\\", "\\").replace('/', "\\");
                     let p = PathBuf::from(sanitized);
-                    if !libraries.contains(&p) {
+                    if !libraries.iter().any(|existing: &PathBuf| existing.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
                         libraries.push(p);
                     }
                 }
@@ -162,7 +166,24 @@ impl SteamDetector {
         }
     }
 
-    /// Escanea todas las bibliotecas de Steam en el equipo y detecta los juegos instalados
+    /// Busca si existe una imagen de cabecera o portada en el caché local de Steam para un AppID
+    pub fn get_local_steam_image(steam_root: &Path, app_id: u64) -> Option<PathBuf> {
+        let app_cache = steam_root.join("appcache").join("librarycache").join(app_id.to_string());
+        let candidates = [
+            app_cache.join("header.jpg"),
+            app_cache.join("library_600x900.jpg"),
+            app_cache.join("library_hero.jpg"),
+            steam_root.join("appcache").join("librarycache").join(format!("{}_header.jpg", app_id)),
+        ];
+        for c in &candidates {
+            if c.exists() {
+                return Some(c.clone());
+            }
+        }
+        None
+    }
+
+    /// Escanea todas las bibliotecas de Steam en el equipo y detecta los juegos instalados sin duplicados
     pub fn scan_steam_games() -> Vec<SteamGameDetected> {
         let mut found_games = Vec::new();
         let steam_root = match Self::get_steam_install_path() {
@@ -192,26 +213,45 @@ impl SteamDetector {
                                     let game_full_path = steamapps.join("common").join(&install_dir);
                                     let exists = game_full_path.exists();
 
-                                    // Mapear con perfiles nativos conocidos
-                                    let matched_profile_id = match app_id {
-                                        524220 => Some("nier_automata".to_string()),
-                                        1113560 => Some("nier_replicant".to_string()),
-                                        2358720 => Some("black_myth_wukong".to_string()),
-                                        1245620 => Some("elden_ring".to_string()),
-                                        1030300 | 1936180 => Some("silksong".to_string()),
-                                        367520 => Some("hollow_knight".to_string()),
-                                        292030 => Some("witcher_3".to_string()),
-                                        _ => None,
-                                    };
-
-                                    found_games.push(SteamGameDetected {
-                                        app_id,
-                                        name,
-                                        install_dir,
-                                        path: game_full_path.to_string_lossy().to_string(),
-                                        is_installed: exists,
-                                        matched_profile_id,
+                                    // Deduplicar para evitar que la misma biblioteca en minúsculas/mayúsculas duplique el juego
+                                    let already_exists = found_games.iter().any(|g: &SteamGameDetected| {
+                                        g.app_id == app_id || g.path.eq_ignore_ascii_case(&game_full_path.to_string_lossy())
                                     });
+
+                                    if !already_exists {
+                                        // Mapear con perfiles nativos conocidos
+                                        let matched_profile_id = match app_id {
+                                            524220 => Some("nier_automata".to_string()),
+                                            1113560 => Some("nier_replicant".to_string()),
+                                            2358720 => Some("black_myth_wukong".to_string()),
+                                            1245620 => Some("elden_ring".to_string()),
+                                            1030300 | 1936180 => Some("silksong".to_string()),
+                                            367520 => Some("hollow_knight".to_string()),
+                                            292030 => Some("witcher_3".to_string()),
+                                            19680 => Some("alice_madness_returns".to_string()),
+                                            _ => None,
+                                        };
+
+                                        // Portada local de Steam o URL oficial de Steam CDN
+                                        let image_url = Self::get_local_steam_image(&steam_root, app_id)
+                                            .map(|p| p.to_string_lossy().to_string())
+                                            .or_else(|| {
+                                                Some(format!(
+                                                    "https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg",
+                                                    app_id
+                                                ))
+                                            });
+
+                                        found_games.push(SteamGameDetected {
+                                            app_id,
+                                            name,
+                                            install_dir,
+                                            path: game_full_path.to_string_lossy().to_string(),
+                                            is_installed: exists,
+                                            matched_profile_id,
+                                            image_url,
+                                        });
+                                    }
                                 }
                             }
                         }

@@ -21,6 +21,7 @@ fn test_repair_relocated_strategy() {
         name: "Test Game".to_string(),
         icon: "Gamepad".to_string(),
         banner_color: "#123456".to_string(),
+        banner_image: None,
         steam_app_id: None,
         process_names: vec![],
         game_path: tmp.path().join("game").to_string_lossy().to_string(),
@@ -108,6 +109,7 @@ fn test_repair_from_zip_archive_strategy() {
         name: "RPG Game".to_string(),
         icon: "Shield".to_string(),
         banner_color: "#abcdef".to_string(),
+        banner_image: None,
         steam_app_id: None,
         process_names: vec![],
         game_path: tmp.path().join("game").to_string_lossy().to_string(),
@@ -163,12 +165,16 @@ fn test_repair_from_zip_archive_strategy() {
         .unwrap();
     assert!(!restored_mod.is_orphaned);
     assert!(std::path::Path::new(&restored_mod.path).exists());
-    assert!(std::path::Path::new(&restored_mod.path).join("armor.dat").exists());
+    assert!(std::path::Path::new(&restored_mod.path)
+        .join("armor.dat")
+        .exists());
 }
 
 #[test]
 fn test_repair_nier_live_catalog() {
-    let cat_path = std::path::PathBuf::from("library").join("nier_automata").join("catalog.json");
+    let cat_path = std::path::PathBuf::from("library")
+        .join("nier_automata")
+        .join("catalog.json");
     if !cat_path.exists() {
         return;
     }
@@ -177,10 +183,9 @@ fn test_repair_nier_live_catalog() {
     let profiles = tauri_app_lib::engine::profiles::load_profiles(&base_dir);
     let nier_profile = profiles.into_iter().find(|p| p.id == "nier_automata");
     if let Some(profile) = nier_profile {
-        let mut catalog = GameCatalog::load_or_create(&cat_path);
+        let mut catalog = GameCatalog::load_or_create(&cat_path).unwrap();
         let summary = ModRepairEngine::repair_game(&profile, &mut catalog, &cat_path).unwrap();
         println!("Resumen de auto-reparación NieR: {:?}", summary);
         assert_eq!(summary.failed_count, 0, "No debe fallar ninguna reparación");
     }
 }
-

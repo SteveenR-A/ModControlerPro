@@ -250,3 +250,49 @@ fn test_detect_wolfs_limit_break_plugin() {
     assert_eq!(proposal.file_mappings[0].target_relative_path, "NieRAutomata.exe");
     assert_eq!(proposal.confidence, 1.0);
 }
+
+#[test]
+fn test_detect_alice_upk_package_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let alice = profiles.iter().find(|p| p.id == "alice_madness_returns").expect("Alice profile must exist");
+
+    let entries = vec![
+        "CookedPC/Packages/Character/Alice_CustomDress.upk".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, alice, "Custom Alice Dress-12-1-0.zip");
+    assert_eq!(proposal.primary_category, "Packages");
+    assert_eq!(proposal.clean_name, "Custom Alice Dress");
+    assert_eq!(proposal.file_mappings.len(), 1);
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "AliceGame/CookedPC/Packages/Character/Alice_CustomDress.upk");
+}
+
+#[test]
+fn test_detect_alice_texmod_skin() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let alice = profiles.iter().find(|p| p.id == "alice_madness_returns").expect("Alice profile must exist");
+
+    let entries = vec![
+        "Late_But_Lucky_Dark.tpf".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, alice, "Late But Lucky Dark Skin.rar");
+    assert_eq!(proposal.primary_category, "TexMod");
+    assert_eq!(proposal.clean_name, "Late But Lucky Dark Skin");
+    assert_eq!(proposal.file_mappings.len(), 1);
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "Binaries/Win32/Late_But_Lucky_Dark.tpf");
+}
+
+#[test]
+fn test_detect_alice_config_ini_mod() {
+    let profiles = get_default_profiles(&PathBuf::from("C:\\MockAppData"));
+    let alice = profiles.iter().find(|p| p.id == "alice_madness_returns").expect("Alice profile must exist");
+
+    let entries = vec![
+        "DefaultEngine.ini".to_string(),
+    ];
+
+    let proposal = ModDetector::analyze_entries(&entries, alice, "Alice 60FPS and DLC Unlock Config.zip");
+    assert_eq!(proposal.primary_category, "Config");
+    assert_eq!(proposal.file_mappings[0].target_relative_path, "AliceGame/Config/DefaultEngine.ini");
+}

@@ -9,11 +9,6 @@ use crate::commands::*;
 use crate::engine::watcher::ModWatcher;
 
 fn resolve_app_base_dir() -> PathBuf {
-    // Si el usuario especifica explícitamente el modo portable vía variable de entorno
-    if std::env::var("MOD_CONTROLER_PORTABLE").is_ok() {
-        return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    }
-
     // Estándar oficial de Windows: %APPDATA%\ModControlerPro
     if let Ok(appdata) = std::env::var("APPDATA") {
         let appdata_dir = PathBuf::from(appdata).join("ModControlerPro");
@@ -22,7 +17,7 @@ fn resolve_app_base_dir() -> PathBuf {
         let _ = std::fs::create_dir_all(appdata_dir.join("cache"));
         appdata_dir
     } else {
-        let fallback_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".modcontroler");
+        let fallback_dir = std::env::temp_dir().join("ModControlerPro");
         let _ = std::fs::create_dir_all(&fallback_dir);
         fallback_dir
     }
@@ -35,14 +30,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(app_state)
-        .setup(|app| {
+        .manage(app_state.clone())
+        .setup(move |app| {
             let handle = app.handle().clone();
-            let watch_paths = vec![
-                PathBuf::from("C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata\\data\\pl"),
-                PathBuf::from("C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata\\data\\wp"),
-            ];
-            ModWatcher::spawn_watcher(handle, watch_paths);
+            let profiles = app_state.profiles.lock().map_err(|e| e.to_string())?;
+            let watcher = ModWatcher::spawn_watcher(handle, ModWatcher::paths(&profiles));
+            *app_state.watcher.lock().map_err(|e| e.to_string())? = Some(watcher);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -63,6 +56,8 @@ pub fn run() {
             rename_mod,
             toggle_reshade_proxy,
             save_game_path,
+            export_game_image,
+            export_steam_game_image,
             scan_untracked_mods,
             adopt_untracked_mods,
             get_reshade_status,

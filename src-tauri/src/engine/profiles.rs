@@ -1,3 +1,4 @@
+use crate::engine::steam_detector::SteamDetector;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,8 @@ pub struct GameProfile {
     pub name: String,
     pub icon: String,
     pub banner_color: String,
+    #[serde(default)]
+    pub banner_image: Option<String>,
     pub steam_app_id: Option<u32>,
     pub process_names: Vec<String>,
     pub game_path: String,
@@ -49,7 +52,8 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     let profiles_file = base_data_dir.join("profiles.json");
     let mut profiles = if profiles_file.exists() {
         if let Ok(data) = std::fs::read_to_string(&profiles_file) {
-            serde_json::from_str::<Vec<GameProfile>>(&data).unwrap_or_else(|_| get_default_profiles(base_data_dir))
+            serde_json::from_str::<Vec<GameProfile>>(&data)
+                .unwrap_or_else(|_| get_default_profiles(base_data_dir))
         } else {
             get_default_profiles(base_data_dir)
         }
@@ -76,8 +80,86 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             || p.library_path.contains("Documentos\\MOD")
             || !p_lib.is_absolute()
         {
-            p.library_path = base_data_dir.join("library").join(&p.id).to_string_lossy().to_string();
+            p.library_path = base_data_dir
+                .join("library")
+                .join(&p.id)
+                .to_string_lossy()
+                .to_string();
             modified = true;
+        }
+
+        // Auto-detectar o asignar carátula/banner oficial (localmente desde Steam o CDN)
+        if let Some(app_id) = p.steam_app_id {
+            let lib_dir = PathBuf::from(&p.library_path);
+            let lib_cover = lib_dir.join("cover.jpg");
+            if !lib_cover.exists() {
+                if let Some(steam_root) = SteamDetector::get_steam_install_path() {
+                    if let Some(local_img) =
+                        SteamDetector::get_local_steam_image(&steam_root, app_id as u64)
+                    {
+                        let _ = std::fs::create_dir_all(&lib_dir);
+                        let _ = std::fs::copy(&local_img, &lib_cover);
+                    }
+                }
+            }
+
+            if lib_cover.exists() {
+                let cover_str = lib_cover.to_string_lossy().to_string();
+                if p.banner_image.as_ref() != Some(&cover_str) {
+                    p.banner_image = Some(cover_str);
+                    modified = true;
+                }
+            } else {
+                let cdn_url = format!(
+                    "https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg",
+                    app_id
+                );
+                if p.banner_image.is_none()
+                    || p.banner_image
+                        .as_ref()
+                        .map(|s| s.contains("fastly"))
+                        .unwrap_or(false)
+                {
+                    p.banner_image = Some(cdn_url);
+                    modified = true;
+                }
+            }
+        } else if p.banner_image.is_none() {
+            let lib_cover = PathBuf::from(&p.library_path).join("cover.jpg");
+            if lib_cover.exists() {
+                p.banner_image = Some(lib_cover.to_string_lossy().to_string());
+                modified = true;
+            }
+        }
+
+        if p.supports_reshade {
+            let prefix = p
+                .categories
+                .iter()
+                .find(|c| c.id == "ReShade")
+                .map(|c| c.target_dir.as_str())
+                .unwrap_or("");
+            let targets = [
+                format!("{prefix}/ReShade.ini"),
+                format!("{prefix}/dxgi.dll.disabled"),
+                format!("{prefix}/d3d11.dll"),
+                format!("{prefix}/*.ini"),
+                format!("{prefix}/reshade-shaders/*"),
+            ];
+            for target in targets {
+                let target = target.trim_start_matches('/').to_string();
+                if !p.safe_reset_targets.contains(&target) {
+                    p.safe_reset_targets.push(target);
+                    modified = true;
+                }
+            }
+        }
+        if let Some(cat) = p.categories.iter().find(|c| c.id == "Texture") {
+            let target = format!("{}/*", cat.target_dir);
+            if !p.safe_reset_targets.contains(&target) {
+                p.safe_reset_targets.push(target);
+                modified = true;
+            }
         }
         p.update_installed_status();
     }
@@ -95,7 +177,7 @@ pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(
         let _ = std::fs::create_dir_all(parent);
     }
     let json = serde_json::to_string_pretty(profiles)?;
-    std::fs::write(profiles_file, json)?;
+    super::storage::atomic_write(&profiles_file, json.as_bytes())?;
     Ok(())
 }
 
@@ -118,6 +200,7 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             name: "NieR: Automata".to_string(),
             icon: "Sword".to_string(),
             banner_color: "#d4b26f".to_string(),
+            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/524220/header.jpg".to_string()),
             steam_app_id: Some(524220),
             process_names: vec!["NieRAutomata.exe".to_string()],
             game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata".to_string(),
@@ -210,6 +293,7 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             name: "NieR Replicant ver.1.22474487139...".to_string(),
             icon: "BookOpen".to_string(),
             banner_color: "#7e9a9a".to_string(),
+            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/1113560/header.jpg".to_string()),
             steam_app_id: Some(1113560),
             process_names: vec![
                 "NieR Replicant ver.1.22474487139.exe".to_string(),
@@ -296,6 +380,7 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             name: "Hollow Knight: Silksong".to_string(),
             icon: "Bug".to_string(),
             banner_color: "#e74c3c".to_string(),
+            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/1030300/header.jpg".to_string()),
             steam_app_id: Some(1030300),
             process_names: vec!["Silksong.exe".to_string(), "Hollow Knight.exe".to_string()],
             game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight".to_string(),
@@ -319,6 +404,71 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             supports_vortex_bridge: false,
             is_installed: false,
         },
+        GameProfile {
+            id: "alice_madness_returns".to_string(),
+            name: "Alice: Madness Returns".to_string(),
+            icon: "Sparkles".to_string(),
+            banner_color: "#b03a2e".to_string(),
+            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/19680/header.jpg".to_string()),
+            steam_app_id: Some(19680),
+            process_names: vec!["AliceMadnessReturns.exe".to_string()],
+            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Alice Madness Returns".to_string(),
+            direct_executable: Some("Binaries\\Win32\\AliceMadnessReturns.exe".to_string()),
+            vortex_downloads: None,
+            library_path: base_data_dir.join("library").join("alice_madness_returns").to_string_lossy().to_string(),
+            categories: vec![
+                GameCategory {
+                    id: "Packages".to_string(),
+                    label: "Paquetes & Modelos (UPK)".to_string(),
+                    target_dir: "AliceGame/CookedPC".to_string(),
+                    file_patterns: vec!["*.upk".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "Config".to_string(),
+                    label: "Configuraciones & Fixes (INI)".to_string(),
+                    target_dir: "AliceGame/Config".to_string(),
+                    file_patterns: vec!["*.ini".to_string()],
+                    primary_file: "DefaultEngine.ini".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "TexMod".to_string(),
+                    label: "Skins & Texturas (TexMod / TPF)".to_string(),
+                    target_dir: "Binaries/Win32".to_string(),
+                    file_patterns: vec!["*.tpf".to_string(), "*.def".to_string(), "TexMod.exe".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+                GameCategory {
+                    id: "ReShade".to_string(),
+                    label: "ReShade Presets".to_string(),
+                    target_dir: "Binaries/Win32".to_string(),
+                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string(), "d3d9.dll".to_string(), "dxgi.dll".to_string()],
+                    primary_file: "ReShade.ini".to_string(),
+                    slot_based: true,
+                },
+                GameCategory {
+                    id: "Plugins".to_string(),
+                    label: "Parches & Mods (Binaries)".to_string(),
+                    target_dir: "Binaries/Win32".to_string(),
+                    file_patterns: vec!["*.dll".to_string(), "*.asi".to_string(), "*.exe".to_string()],
+                    primary_file: "".to_string(),
+                    slot_based: false,
+                },
+            ],
+            safe_reset_targets: vec![
+                "Binaries/Win32/d3d9.dll".to_string(),
+                "Binaries/Win32/dxgi.dll".to_string(),
+                "Binaries/Win32/ReShade.ini".to_string(),
+                "Binaries/Win32/*.asi".to_string(),
+                "Binaries/Win32/*.tpf".to_string(),
+                "Binaries/Win32/TexMod.exe".to_string(),
+            ],
+            supports_reshade: true,
+            supports_vortex_bridge: false,
+            is_installed: false,
+        },
     ]
 }
-

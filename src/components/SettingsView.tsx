@@ -15,7 +15,7 @@ interface SettingsViewProps {
   activeGame: GameProfile | null;
   currentTheme: string;
   onChangeTheme: (theme: string) => void;
-  onSaveGamePath: (newPath: string) => void;
+  onSaveGamePath: (newPath: string) => Promise<void>;
   onToast?: (type: "success" | "error" | "info", msg: string) => void;
 }
 
@@ -39,7 +39,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const selected = await api.pickFolder(gamePath || undefined);
       if (selected) {
         setGamePath(selected);
-        onSaveGamePath(selected);
+        await onSaveGamePath(selected);
         if (onToast) {
           onToast(
             "success",
@@ -56,15 +56,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleManualSave = () => {
+  const handleManualSave = async () => {
     if (!gamePath.trim()) {
       if (onToast) onToast("error", "Por favor ingresa una ruta válida.");
       return;
     }
-    onSaveGamePath(gamePath.trim());
-    if (onToast) {
-      onToast("success", "Ruta de instalación guardada correctamente.");
-    }
+    try {
+      await onSaveGamePath(gamePath.trim());
+    } catch (err) { onToast?.("error", `No se pudo guardar la ruta: ${err}`); }
   };
 
   return (

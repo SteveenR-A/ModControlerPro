@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: 'npm'
 
       - name: Setup Rust Stable Toolchain
@@ -40,6 +40,15 @@ jobs:
 
       - name: Install Frontend Dependencies
         run: npm ci
+
+      - name: Validate Frontend
+        run: npm run build
+
+      - name: Test Frontend
+        run: npm test
+
+      - name: Test Backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Resolve Release Tag
         id: release_tag

@@ -16,9 +16,81 @@ import {
   Bug,
   FolderOpen,
   BookOpen,
+  Sparkles,
+  Download,
 } from "lucide-react";
 import { GameProfile, SteamGameDetected, NewCustomGamePayload } from "../types";
 import { api } from "../lib/api";
+
+const GameThumbnail: React.FC<{
+  src?: string;
+  appId?: number;
+  alt: string;
+  fallbackIcon: React.ReactNode;
+  className?: string;
+}> = ({ src, appId, alt, fallbackIcon, className = "w-18 h-10" }) => {
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    setHasError(false);
+
+    if (src) {
+      if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("data:")) {
+        setImgUrl(src);
+      } else {
+        api
+          .getModImageDataUrl(src)
+          .then((url) => {
+            if (isMounted) setImgUrl(url);
+          })
+          .catch(() => {
+            if (appId && isMounted) {
+              setImgUrl(
+                `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
+              );
+            } else if (isMounted) {
+              setHasError(true);
+            }
+          });
+      }
+    } else if (appId) {
+      setImgUrl(
+        `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
+      );
+    } else {
+      setImgUrl(null);
+    }
+
+    return () => {
+      isMounted = false;
+    };
+  }, [src, appId]);
+
+  if (hasError || !imgUrl) {
+    return (
+      <div
+        className={`${className} rounded-lg bg-black/40 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden`}
+      >
+        {fallbackIcon}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${className} rounded-lg border border-white/10 shrink-0 overflow-hidden bg-black/60 relative group-hover:border-white/30 transition-all shadow-md`}
+    >
+      <img
+        src={imgUrl}
+        alt={alt}
+        onError={() => setHasError(true)}
+        className="w-full h-full object-cover object-center"
+      />
+    </div>
+  );
+};
 
 interface GameSelectorModalProps {
   isOpen: boolean;
@@ -65,9 +137,23 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     setIsScanningSteam(true);
     try {
       const list = await api.detectSteamGames();
-      setSteamGames(list);
-      if (list.length > 0) {
-        onToast("success", `¡Se detectaron ${list.length} juegos en tus bibliotecas de Steam!`);
+      // Deduplicación estricta por app_id y ruta normalizada
+      const seenAppIds = new Set<number>();
+      const seenPaths = new Set<string>();
+      const uniqueList: SteamGameDetected[] = [];
+
+      for (const game of list) {
+        const normPath = (game.path || "").trim().toLowerCase();
+        if (!seenAppIds.has(game.app_id) && (!normPath || !seenPaths.has(normPath))) {
+          seenAppIds.add(game.app_id);
+          if (normPath) seenPaths.add(normPath);
+          uniqueList.push(game);
+        }
+      }
+
+      setSteamGames(uniqueList);
+      if (uniqueList.length > 0) {
+        onToast("success", `¡Se detectaron ${uniqueList.length} juegos en tus bibliotecas de Steam!`);
       } else {
         onToast("info", "No se detectaron bibliotecas activas de Steam.");
       }
@@ -75,6 +161,30 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
       onToast("error", err?.toString() || "Error al escanear Steam.");
     } finally {
       setIsScanningSteam(false);
+    }
+  };
+
+  const handleExportGameImage = async (e: React.MouseEvent, gameId: string, gameName: string) => {
+    e.stopPropagation();
+    try {
+      const savedPath = await api.exportGameImage(gameId);
+      if (savedPath) {
+        onToast("success", `¡Portada de '${gameName}' exportada en: ${savedPath}`);
+      }
+    } catch (err: any) {
+      onToast("error", err?.toString() || "Error al exportar la imagen.");
+    }
+  };
+
+  const handleExportSteamImage = async (e: React.MouseEvent, appId: number, gameName: string) => {
+    e.stopPropagation();
+    try {
+      const savedPath = await api.exportSteamGameImage(appId, gameName);
+      if (savedPath) {
+        onToast("success", `¡Portada oficial de '${gameName}' exportada en: ${savedPath}`);
+      }
+    } catch (err: any) {
+      onToast("error", err?.toString() || "Error al exportar la portada de Steam.");
     }
   };
 
@@ -140,17 +250,17 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
 
   const handleAddFromSteam = async (sg: SteamGameDetected) => {
     try {
-      // Si ya tiene perfil nativo emparejado, vincular su ruta
+      // Si ya tiene perfil nativo emparejado, vincular su ruta y extraer imagen oficial
       if (sg.matched_profile_id) {
         await api.saveGamePath(sg.matched_profile_id, sg.path);
-        onToast("success", `Ruta de ${sg.name} vinculada con éxito.`);
+        onToast("success", `¡Ruta y portada de ${sg.name} vinculadas con éxito!`);
         onRefreshGames();
         onSelectGame(sg.matched_profile_id);
         onClose();
         return;
       }
 
-      // De lo contrario, crear perfil custom para este juego de Steam
+      // De lo contrario, crear perfil custom para este juego de Steam con su app_id
       const payload: NewCustomGamePayload = {
         name: sg.name,
         game_path: sg.path,
@@ -162,7 +272,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
       };
 
       const created = await api.addCustomGame(payload);
-      onToast("success", `¡${sg.name} agregado al catálogo!`);
+      onToast("success", `¡${sg.name} agregado al catálogo con su portada de Steam!`);
       onRefreshGames();
       onSelectGame(created.id);
       onClose();
@@ -184,6 +294,8 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
         return <Shield className="w-5 h-5 text-yellow-500" />;
       case "bug":
         return <Bug className="w-5 h-5 text-rose-400" />;
+      case "sparkles":
+        return <Sparkles className="w-5 h-5 text-[#e74c3c]" />;
       default:
         return <Gamepad2 className="w-5 h-5 text-blue-400" />;
     }
@@ -280,16 +392,20 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                         onSelectGame(game.id);
                         onClose();
                       }}
-                      className={`p-4 rounded-xl border transition-all flex items-center justify-between cursor-pointer group ${
+                      className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer group ${
                         isSelected
                           ? "bg-white/[0.08] border-[#d4b26f]/60 shadow-[0_0_20px_rgba(212,178,111,0.15)]"
                           : "bg-[#161824]/60 hover:bg-[#1a1d2c] border-white/5 hover:border-white/15"
                       }`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <div className="p-2.5 rounded-xl bg-black/40 border border-white/10 shrink-0">
-                          {getGameIcon(game.icon)}
-                        </div>
+                        <GameThumbnail
+                          src={game.banner_image}
+                          appId={game.steam_app_id}
+                          alt={game.name}
+                          fallbackIcon={getGameIcon(game.icon)}
+                          className="w-18 h-10"
+                        />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <h3 className="text-sm font-bold text-gray-100 truncate">{game.name}</h3>
@@ -316,6 +432,17 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
 
                       <div className="flex items-center gap-2 shrink-0">
                         <button
+                          type="button"
+                          onClick={(e) => handleExportGameImage(e, game.id, game.name)}
+                          title="Exportar imagen de portada del juego a tu PC"
+                          className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-gray-400 hover:text-[#d4b26f] border border-white/5 transition-all cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span className="text-[10px] font-semibold hidden md:inline">Exportar Portada</span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={(e) => handleDeleteGame(e, game.id, game.name)}
                           title="Quitar este juego de la lista"
                           className="opacity-0 group-hover:opacity-100 p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-all cursor-pointer"
@@ -362,29 +489,51 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                   {steamGames.map((sg) => (
                     <div
                       key={sg.app_id}
-                      className="p-3.5 rounded-xl bg-black/30 border border-white/5 flex items-center justify-between text-xs hover:border-white/15 transition-colors"
+                      className="p-3.5 rounded-xl bg-black/30 border border-white/5 flex items-center justify-between text-xs hover:border-white/15 transition-colors group"
                     >
-                      <div className="min-w-0 pr-3">
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-gray-100">{sg.name}</h4>
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono">
-                            AppID: {sg.app_id}
-                          </span>
-                          {sg.matched_profile_id && (
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold">
-                              Soporte Nativo
+                      <div className="flex items-center gap-3 min-w-0 pr-3">
+                        <GameThumbnail
+                          src={sg.image_url}
+                          appId={sg.app_id}
+                          alt={sg.name}
+                          fallbackIcon={<Gamepad2 className="w-5 h-5 text-sky-400" />}
+                          className="w-18 h-10"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-gray-100 truncate">{sg.name}</h4>
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono shrink-0">
+                              AppID: {sg.app_id}
                             </span>
-                          )}
+                            {sg.matched_profile_id && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold shrink-0">
+                                Soporte Nativo
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-gray-400 font-mono truncate mt-0.5">{sg.path}</p>
                         </div>
-                        <p className="text-[11px] text-gray-400 font-mono truncate mt-0.5">{sg.path}</p>
                       </div>
 
-                      <button
-                        onClick={() => handleAddFromSteam(sg)}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs shrink-0 transition-all cursor-pointer shadow-sm shadow-sky-500/20"
-                      >
-                        {sg.matched_profile_id ? "Vincular y Usar" : "+ Añadir Perfil"}
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => handleExportSteamImage(e, sg.app_id, sg.name)}
+                          title="Exportar imagen oficial de Steam a tu PC"
+                          className="p-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-gray-400 hover:text-sky-300 border border-white/5 transition-all cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span className="text-[10px] font-semibold hidden md:inline">Exportar Portada</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAddFromSteam(sg)}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs shrink-0 transition-all cursor-pointer shadow-sm shadow-sky-500/20"
+                        >
+                          {sg.matched_profile_id ? "Vincular y Usar" : "+ Añadir Perfil"}
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

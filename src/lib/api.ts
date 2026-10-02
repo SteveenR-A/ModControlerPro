@@ -253,6 +253,7 @@ export const api = {
       elden_ring: "eldenring",
       black_myth_wukong: "blackmythwukong",
       cyberpunk_2077: "cyberpunk2077",
+      alice_madness_returns: "alicemadnessreturns",
     };
 
     const slug = gameId ? gameSlugs[gameId] : undefined;
@@ -266,6 +267,14 @@ export const api = {
 
     const query = searchQuery ? `${gameName || ""} ${searchQuery}` : gameName || "";
     return `https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(query.trim())}`;
+  },
+
+  exportGameImage: async (gameId: string): Promise<string | null> => {
+    return await invoke<string | null>("export_game_image", { gameId });
+  },
+
+  exportSteamGameImage: async (appId: number, gameName: string): Promise<string | null> => {
+    return await invoke<string | null>("export_steam_game_image", { appId, gameName });
   },
 
   onGameStateChanged: (callback: () => void): Promise<UnlistenFn> => {

@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { GameProfile, GameCatalog, GameStateResponse, ModItem, UntrackedModGroup } from "./types";
 import { api } from "./lib/api";
+import { GameDataRequests } from "./lib/gameDataRequests";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { VirtualModGrid } from "./components/VirtualModGrid";
@@ -27,6 +28,10 @@ export const App: React.FC = () => {
   const [isAdopting, setIsAdopting] = useState<boolean>(false);
   const [isRepairing, setIsRepairing] = useState<boolean>(false);
 
+  const gameDataRequests = useRef(new GameDataRequests());
+  const pendingActions = useRef(new Set<string>());
+  gameDataRequests.current.selectGame(activeGame?.id || null);
+
   // Modals
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
   const [importInitialPath, setImportInitialPath] = useState<string>("");
@@ -50,12 +55,16 @@ export const App: React.FC = () => {
     try {
       const list = await api.getGames();
       setGames(list);
-      if (list.length > 0 && !activeGame) {
-        const savedGameId = localStorage.getItem("mcp_last_active_game_id");
-        const foundSaved = list.find((g) => g.id === savedGameId);
-        const defaultGame = list.find((g) => g.id === "nier_automata") || list[0];
-        setActiveGame(foundSaved || defaultGame);
+      const savedGameId = localStorage.getItem("mcp_last_active_game_id");
+      const normalizedSavedId = savedGameId?.startsWith("alice_madness_returns") ? "alice_madness_returns" : savedGameId;
+      const next = list.find((g) => g.id === gameDataRequests.current.gameId)
+        || list.find((g) => g.id === normalizedSavedId)
+        || list.find((g) => g.id === "nier_automata") || list[0] || null;
+      if (gameDataRequests.current.gameId !== next?.id) {
+        setCatalog({ categories: {} }); setGameState(null); setUntrackedGroups([]);
       }
+      gameDataRequests.current.selectGame(next?.id || null);
+      setActiveGame(next);
     } catch (err: any) {
       addToast("error", "Error cargando perfiles de juego.");
     }
@@ -71,18 +80,13 @@ export const App: React.FC = () => {
   // Cargar catálogo y estado del juego activo
   const refreshGameData = useCallback(async () => {
     if (!activeGame) return;
-    try {
-      const [catData, stateData, untracked] = await Promise.all([
-        api.getCatalog(activeGame.id),
-        api.getGameState(activeGame.id),
-        api.scanUntrackedMods(activeGame.id),
-      ]);
-      setCatalog(catData);
-      setGameState(stateData);
-      setUntrackedGroups(untracked);
-    } catch (err: any) {
-      // Manejo suave de errores
-    }
+    await gameDataRequests.current.run(activeGame.id,
+      () => Promise.all([api.getCatalog(activeGame.id), api.getGameState(activeGame.id), api.scanUntrackedMods(activeGame.id)]),
+      ([catData, stateData, untracked]) => {
+        setCatalog(catData); setGameState(stateData); setUntrackedGroups(untracked);
+      },
+      (err) => addToast("error", "No se pudieron actualizar los mods: " + String(err)),
+    );
   }, [activeGame, addToast]);
 
   useEffect(() => {
@@ -98,13 +102,15 @@ export const App: React.FC = () => {
   // File watcher en tiempo real (0% CPU polling)
   useEffect(() => {
     let unlisten: (() => void) | null = null;
+    let disposed = false;
     api.onGameStateChanged(() => {
       refreshGameData();
     }).then((unsub) => {
-      unlisten = unsub;
+      if (disposed) unsub(); else unlisten = unsub;
     });
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, [refreshGameData]);
@@ -117,12 +123,15 @@ export const App: React.FC = () => {
   // Acciones de mods con actualización optimista inmediata
   const handleToggleActive = async (category: string, modName: string) => {
     if (!activeGame) return;
+    const actionKey = `${activeGame.id}:${category}`;
+    if (pendingActions.current.has(actionKey)) return;
+    pendingActions.current.add(actionKey);
     const catMods = catalog.categories[category] || {};
     const modItem = catMods[modName];
     const isCurrentlyActive =
       Boolean(modItem?.is_active) ||
       gameState?.active_slots[category] === modName ||
-      Boolean(gameState?.active_slots[category]?.includes(modName)) ||
+      Boolean(gameState?.active_slots[category]?.split(", ").includes(modName)) ||
       Boolean(gameState?.active_mods?.includes(modName));
 
     const willBeActive = !isCurrentlyActive;
@@ -177,10 +186,12 @@ export const App: React.FC = () => {
         const res = await api.activateMod(activeGame.id, category, modName);
         addToast(res.is_vortex_link_overwritten ? "info" : "success", res.message);
       }
-      refreshGameData();
+      await refreshGameData();
     } catch (err: any) {
       addToast("error", err?.toString() || "Error al modificar mod.");
-      refreshGameData();
+      await refreshGameData();
+    } finally {
+      pendingActions.current.delete(actionKey);
     }
   };
 
@@ -475,7 +486,8 @@ export const App: React.FC = () => {
           const found = games.find((g) => g.id === gId);
           if (found && found.id !== activeGame?.id) {
             localStorage.setItem("mcp_last_active_game_id", found.id);
-            setCatalog({ categories: {} });
+            gameDataRequests.current.selectGame(found.id);
+                setCatalog({ categories: {} });
             setGameState(null);
             setUntrackedGroups([]);
             setActiveGame(found);

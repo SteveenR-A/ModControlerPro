@@ -57,3 +57,45 @@ fn test_adoption_of_untracked_game_files() {
     let second_scan = AdoptionEngine::scan_untracked_mods(&profile, &catalog);
     assert_eq!(second_scan.len(), 0);
 }
+
+#[test]
+fn test_alice_base_files_not_scanned_as_untracked() {
+    let temp_root = tempdir().unwrap();
+    let root_path = temp_root.path();
+
+    let fake_game_dir = root_path.join("AliceMadnessReturns");
+    let fake_library_dir = root_path.join("library");
+
+    // Simular estructura oficial de Alice: Madness Returns
+    let win32 = fake_game_dir.join("Binaries").join("Win32");
+    let config = fake_game_dir.join("AliceGame").join("Config");
+    let cooked = fake_game_dir.join("AliceGame").join("CookedPC");
+    fs::create_dir_all(&win32).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&cooked).unwrap();
+
+    // Archivos oficiales base del juego
+    File::create(win32.join("AliceMadnessReturns.exe")).unwrap().write_all(b"EXE").unwrap();
+    File::create(win32.join("PhysXCore.dll")).unwrap().write_all(b"DLL").unwrap();
+    File::create(win32.join("binkw32.dll")).unwrap().write_all(b"DLL").unwrap();
+    File::create(win32.join("vorbisfile.dll")).unwrap().write_all(b"DLL").unwrap();
+    File::create(config.join("DefaultEngine.ini")).unwrap().write_all(b"INI").unwrap();
+    File::create(cooked.join("Startup.upk")).unwrap().write_all(b"UPK").unwrap();
+
+    // Archivo de mod legítimo .tpf suelto en Win32
+    File::create(win32.join("CustomSkin.tpf")).unwrap().write_all(b"TPF").unwrap();
+
+    let mut profile = get_default_profiles(root_path).into_iter().find(|p| p.id == "alice_madness_returns").unwrap();
+    profile.game_path = fake_game_dir.to_string_lossy().to_string();
+    profile.library_path = fake_library_dir.to_string_lossy().to_string();
+
+    let catalog = GameCatalog::default();
+
+    // Escanear huérfanos
+    let untracked = AdoptionEngine::scan_untracked_mods(&profile, &catalog);
+
+    // Solo debe encontrar el mod legítimo CustomSkin.tpf, NINGUNO de los archivos base oficiales
+    assert_eq!(untracked.len(), 1);
+    assert_eq!(untracked[0].suggested_name, "CustomSkin");
+    assert_eq!(untracked[0].suggested_category, "TexMod");
+}

@@ -9,5 +9,6 @@ pub mod migration;
 pub mod profiles;
 pub mod repair;
 pub mod steam_detector;
+pub mod storage;
 pub mod vortex;
 pub mod watcher;

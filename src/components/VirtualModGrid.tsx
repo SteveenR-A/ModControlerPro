@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { PackageOpen, Sparkles } from "lucide-react";
 import { GameCategory, ModItem } from "../types";
 import { api } from "../lib/api";
@@ -32,6 +33,18 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   onModUpdated,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(3);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setColumns(Math.max(1, Math.min(4, Math.floor((entry.contentRect.width + 16) / 256))));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // Solo resetear a "ALL" cuando cambia el juego activo (gameId)
   useEffect(() => {
@@ -152,6 +165,18 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
     return { counts, hasActiveMod };
   }, [mods, activeSlots, categories]);
 
+  const rowVirtualizer = useVirtualizer({
+    count: Math.ceil(filteredMods.length / columns),
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 350,
+    overscan: 3,
+    getItemKey: (index) => filteredMods.slice(index * columns, (index + 1) * columns).map((m) => m.category + ":" + m.name).join("|"),
+  });
+  useEffect(() => {
+    rowVirtualizer.scrollToOffset(0);
+  }, [gameId, selectedCategory, searchQuery]);
+  useEffect(() => { rowVirtualizer.measure(); }, [columns]);
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
       {/* Category Pills Bar */}
@@ -205,7 +230,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
       </div>
 
       {/* Mods Grid */}
-      <div className="flex-1 overflow-y-auto pr-1">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto pr-1">
         {filteredMods.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 text-gray-500">
             <div className="w-16 h-16 rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-center text-gray-400 mb-4">
@@ -226,8 +251,12 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-8">
-            {filteredMods.map((mod) => {
+          <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
+            {rowVirtualizer.getVirtualItems().map((row) => (
+              <div key={row.key} data-index={row.index} ref={rowVirtualizer.measureElement}
+                className="grid gap-4 pb-4"
+                style={{ position: "absolute", top: row.start, width: "100%", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+            {filteredMods.slice(row.index * columns, (row.index + 1) * columns).map((mod) => {
               const isModActive = checkIsActive(mod);
 
               return (
@@ -257,6 +286,8 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
                 />
               );
             })}
+              </div>
+            ))}
           </div>
         )}
       </div>

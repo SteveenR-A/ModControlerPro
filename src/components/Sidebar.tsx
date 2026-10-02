@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import {
   Package,
   Share2,
@@ -12,8 +12,10 @@ import {
   Gamepad2,
   BookOpen,
   Bug,
+  Sparkles,
 } from "lucide-react";
 import { GameProfile } from "../types";
+import { api } from "../lib/api";
 
 interface SidebarProps {
   currentTab: string;
@@ -33,6 +35,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLaunchGame,
   activeModsCount,
 }) => {
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (activeGame?.banner_image) {
+      if (activeGame.banner_image.includes("fastly")) {
+        if (activeGame.steam_app_id) {
+          setBannerUrl(`https://cdn.cloudflare.steamstatic.com/steam/apps/${activeGame.steam_app_id}/header.jpg`);
+        } else {
+          setBannerUrl(null);
+        }
+      } else if (
+        activeGame.banner_image.startsWith("http://") ||
+        activeGame.banner_image.startsWith("https://") ||
+        activeGame.banner_image.startsWith("data:")
+      ) {
+        setBannerUrl(activeGame.banner_image);
+      } else {
+        api
+          .getModImageDataUrl(activeGame.banner_image)
+          .then((url) => {
+            if (isMounted) setBannerUrl(url);
+          })
+          .catch(() => {
+            if (activeGame.steam_app_id && isMounted) {
+              setBannerUrl(
+                `https://cdn.cloudflare.steamstatic.com/steam/apps/${activeGame.steam_app_id}/header.jpg`
+              );
+            } else if (isMounted) {
+              setBannerUrl(null);
+            }
+          });
+      }
+    } else if (activeGame?.steam_app_id) {
+      setBannerUrl(
+        `https://cdn.cloudflare.steamstatic.com/steam/apps/${activeGame.steam_app_id}/header.jpg`
+      );
+    } else {
+      setBannerUrl(null);
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [activeGame?.id, activeGame?.banner_image, activeGame?.steam_app_id]);
+
   const getGameIcon = (iconName?: string) => {
     switch (iconName?.toLowerCase()) {
       case "sword":
@@ -46,6 +93,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         return <Shield className="w-5 h-5 text-yellow-500" />;
       case "bug":
         return <Bug className="w-5 h-5 text-rose-400" />;
+      case "sparkles":
+        return <Sparkles className="w-5 h-5 text-[#e74c3c]" />;
       default:
         return <Gamepad2 className="w-5 h-5 text-blue-400" />;
     }
@@ -71,12 +120,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="p-3">
           <button
             onClick={onOpenGameSelector}
-            className="w-full text-left p-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 hover:border-white/20 transition-all flex items-center justify-between group cursor-pointer"
+            className="w-full text-left p-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 hover:border-white/20 transition-all flex items-center justify-between group cursor-pointer relative overflow-hidden"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2 rounded-lg bg-black/40 border border-white/10 group-hover:border-[#d4b26f]/50 transition-colors">
-                {getGameIcon(activeGame?.icon)}
-              </div>
+            {bannerUrl && (
+              <div
+                className="absolute inset-0 bg-cover bg-center opacity-15 group-hover:opacity-30 transition-opacity pointer-events-none filter blur-[1px]"
+                style={{ backgroundImage: `url(${bannerUrl})` }}
+              />
+            )}
+            <div className="flex items-center gap-3 min-w-0 relative z-10">
+              {bannerUrl ? (
+                <div className="w-10 h-10 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-black/60 shadow">
+                  <img
+                    src={bannerUrl}
+                    alt={activeGame?.name}
+                    onError={() => setBannerUrl(null)}
+                    className="w-full h-full object-cover object-center"
+                  />
+                </div>
+              ) : (
+                <div className="p-2 rounded-lg bg-black/40 border border-white/10 group-hover:border-[#d4b26f]/50 transition-colors shrink-0">
+                  {getGameIcon(activeGame?.icon)}
+                </div>
+              )}
               <div className="truncate">
                 <p className="text-xs font-semibold text-gray-200 truncate">{activeGame?.name || "Seleccionar Juego"}</p>
                 <p className="text-[11px] text-emerald-400 font-medium flex items-center gap-1">
@@ -85,7 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </p>
               </div>
             </div>
-            <Layers className="w-4 h-4 text-gray-400 group-hover:text-gray-200 shrink-0" />
+            <Layers className="w-4 h-4 text-gray-400 group-hover:text-gray-200 shrink-0 relative z-10" />
           </button>
         </div>
 

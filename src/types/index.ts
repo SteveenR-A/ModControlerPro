@@ -23,6 +23,7 @@ export interface GameProfile {
   supports_reshade: boolean;
   supports_vortex_bridge: boolean;
   is_installed?: boolean;
+  banner_image?: string;
 }
 
 export interface SteamGameDetected {
@@ -32,6 +33,7 @@ export interface SteamGameDetected {
   path: string;
   is_installed: boolean;
   matched_profile_id?: string;
+  image_url?: string;
 }
 
 export interface ReshadeBlackScreenStatus {
