@@ -132,6 +132,14 @@ npm test
 
 ---
 
+## Retención de archivos de GitHub Actions
+
+El workflow `release.yml` revisa cada hora los cachés de npm/Rust y elimina los que cumplen 24 horas desde su creación. La ejecución programada solo limpia cachés, sin compilar ni publicar un release. Los instaladores publicados en GitHub Releases se conservan. La eliminación ocurre en la siguiente revisión y puede demorarse si GitHub retrasa el trabajo programado.
+
+Esta política se activa al publicar el workflow en la rama predeterminada del repositorio. Actualmente no se suben artefactos temporales con `actions/upload-artifact`; si se añaden esos pasos, deben usar `retention-days: 1`.
+
+---
+
 ## 📄 Licencia
 
 Desarrollado para la comunidad de modding. Todos los derechos reservados.

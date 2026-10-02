@@ -8,6 +8,8 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
 
 permissions:
   contents: write
@@ -18,6 +20,7 @@ env:
 jobs:
   build-windows:
     name: Build Windows x64 Installer
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
 
     steps:
@@ -82,3 +85,36 @@ jobs:
             Descarga el instalador ejecutable `.exe` adjunto para actualizar.
           releaseDraft: false
           prerelease: false
+
+  cleanup-cache:
+    name: Delete caches older than 24 hours
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    concurrency:
+      group: actions-cache-cleanup
+      cancel-in-progress: false
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+            // List all pages before deleting to avoid skipping cache entries.
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { owner, repo, per_page: 100 }
+            );
+            for (const cache of caches) {
+              if (!(Date.parse(cache.created_at) <= cutoff)) continue;
+              try {
+                await github.rest.actions.deleteActionsCacheById({
+                  owner, repo, cache_id: cache.id
+                });
+                core.info(`Deleted cache ${cache.id}: ${cache.key}`);
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
