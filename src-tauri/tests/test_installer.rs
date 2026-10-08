@@ -286,3 +286,174 @@ fn test_nier_limit_break_cannot_replace_official_executable() {
     ModInstaller::safe_vanilla_reset(&profile).unwrap();
     assert_eq!(fs::read(&official_exe).unwrap(), b"OFFICIAL STEAM EXE");
 }
+
+#[test]
+fn test_alice_installer_activation_deactivation_and_safe_reset() {
+    let temp_root = tempdir().unwrap();
+    let root_path = temp_root.path();
+
+    let fake_game_dir = root_path.join("AliceMadnessReturns");
+    let fake_library_dir = root_path.join("library");
+
+    // 1. Simular estructura oficial de Alice: Madness Returns
+    let win32 = fake_game_dir.join("Binaries").join("Win32");
+    let config = fake_game_dir.join("AliceGame").join("Config");
+    let cooked = fake_game_dir.join("AliceGame").join("CookedPC");
+    fs::create_dir_all(&win32).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&cooked).unwrap();
+
+    // Archivos oficiales base del juego
+    File::create(win32.join("AliceMadnessReturns.exe")).unwrap().write_all(b"OFFICIAL EXE").unwrap();
+    File::create(win32.join("PhysXCore.dll")).unwrap().write_all(b"OFFICIAL PHYSX").unwrap();
+    File::create(config.join("DefaultEngine.ini")).unwrap().write_all(b"VANILLA ENGINE CONFIG").unwrap();
+    File::create(cooked.join("Startup.upk")).unwrap().write_all(b"OFFICIAL STARTUP UPK").unwrap();
+
+    // 2. Simular mod de Config en biblioteca
+    let mod_config_dir = fake_library_dir.join("Config").join("Alice 60FPS Unlock");
+    fs::create_dir_all(&mod_config_dir).unwrap();
+    File::create(mod_config_dir.join("DefaultEngine.ini"))
+        .unwrap()
+        .write_all(b"MODDED 60FPS CONFIG")
+        .unwrap();
+
+    // 3. Simular mod de TexMod en biblioteca
+    let mod_texmod_dir = fake_library_dir.join("TexMod").join("Late Dark Skin");
+    fs::create_dir_all(&mod_texmod_dir).unwrap();
+    File::create(mod_texmod_dir.join("Late_Skin.tpf"))
+        .unwrap()
+        .write_all(b"CUSTOM TPF SKIN")
+        .unwrap();
+
+    // 4. Simular mod de UPK en biblioteca
+    let mod_upk_dir = fake_library_dir.join("Packages").join("Alice Custom Dress");
+    fs::create_dir_all(&mod_upk_dir).unwrap();
+    File::create(mod_upk_dir.join("Alice_CustomDress.upk"))
+        .unwrap()
+        .write_all(b"CUSTOM DRESS UPK")
+        .unwrap();
+
+    let mut profile = get_default_profiles(root_path)
+        .into_iter()
+        .find(|p| p.id == "alice_madness_returns")
+        .unwrap();
+    profile.game_path = fake_game_dir.to_string_lossy().to_string();
+    profile.library_path = fake_library_dir.to_string_lossy().to_string();
+
+    let hash_cache = tauri_app_lib::engine::hash_cache::HashCache::new(root_path.join("hash_cache.json"));
+
+    let mut catalog = GameCatalog::default();
+    catalog.add_or_update(ModItem {
+        name: "Alice 60FPS Unlock".to_string(),
+        category: "Config".to_string(),
+        files: vec!["DefaultEngine.ini".to_string()],
+        path: mod_config_dir.to_string_lossy().to_string(),
+        is_active: false,
+        ..Default::default()
+    });
+    catalog.add_or_update(ModItem {
+        name: "Late Dark Skin".to_string(),
+        category: "TexMod".to_string(),
+        files: vec!["Late_Skin.tpf".to_string()],
+        path: mod_texmod_dir.to_string_lossy().to_string(),
+        is_active: false,
+        ..Default::default()
+    });
+    catalog.add_or_update(ModItem {
+        name: "Alice Custom Dress".to_string(),
+        category: "Packages".to_string(),
+        files: vec!["Alice_CustomDress.upk".to_string()],
+        path: mod_upk_dir.to_string_lossy().to_string(),
+        is_active: false,
+        ..Default::default()
+    });
+
+    // TEST A: Reconciliación en estado vanilla NO debe marcar como activo ningún mod
+    catalog.reconcile_active_state(&profile, &hash_cache);
+    assert!(
+        !catalog.categories.get("Config").and_then(|m| m.get("Alice 60FPS Unlock")).unwrap().is_active,
+        "Mod de Config no debe detectarse activo en juego vanilla"
+    );
+    assert!(
+        !catalog.categories.get("TexMod").and_then(|m| m.get("Late Dark Skin")).unwrap().is_active,
+        "Mod de TexMod no debe detectarse activo en juego vanilla"
+    );
+    assert!(
+        !catalog.categories.get("Packages").and_then(|m| m.get("Alice Custom Dress")).unwrap().is_active,
+        "Mod de Packages no debe detectarse activo en juego vanilla"
+    );
+
+    // TEST B: Activar Mod de Config y Mod de TexMod
+    let res_cfg = ModInstaller::activate_mod(&profile, &catalog, "Config", "Alice 60FPS Unlock").unwrap();
+    assert!(res_cfg.success);
+    assert_eq!(fs::read(config.join("DefaultEngine.ini")).unwrap(), b"MODDED 60FPS CONFIG");
+
+    let res_tex = ModInstaller::activate_mod(&profile, &catalog, "TexMod", "Late Dark Skin").unwrap();
+    assert!(res_tex.success);
+    assert!(win32.join("Late_Skin.tpf").exists());
+
+    catalog.reconcile_active_state(&profile, &hash_cache);
+    assert!(
+        catalog.categories.get("Config").and_then(|m| m.get("Alice 60FPS Unlock")).unwrap().is_active,
+        "Mod de Config debe estar activo tras activación"
+    );
+    assert!(
+        catalog.categories.get("TexMod").and_then(|m| m.get("Late Dark Skin")).unwrap().is_active,
+        "Mod de TexMod debe estar activo tras activación"
+    );
+
+    // TEST C: Desactivar Mod de Config -> debe restaurar el archivo original y desmarcarse como activo
+    let deact_cfg = ModInstaller::deactivate_mod(&profile, &catalog, "Config", "Alice 60FPS Unlock").unwrap();
+    assert!(deact_cfg.success);
+    assert_eq!(
+        fs::read(config.join("DefaultEngine.ini")).unwrap(),
+        b"VANILLA ENGINE CONFIG",
+        "DefaultEngine.ini debe restaurarse a vanilla"
+    );
+
+    catalog.reconcile_active_state(&profile, &hash_cache);
+    assert!(
+        !catalog.categories.get("Config").and_then(|m| m.get("Alice 60FPS Unlock")).unwrap().is_active,
+        "Mod de Config DEBE quedar desmarcado tras desactivar"
+    );
+    assert!(
+        catalog.categories.get("TexMod").and_then(|m| m.get("Late Dark Skin")).unwrap().is_active,
+        "Mod de TexMod debe seguir activo"
+    );
+
+    // TEST D: Activar todos y luego ejecutar Safe Vanilla Reset
+    ModInstaller::activate_mod(&profile, &catalog, "Config", "Alice 60FPS Unlock").unwrap();
+    ModInstaller::activate_mod(&profile, &catalog, "Packages", "Alice Custom Dress").unwrap();
+    assert!(cooked.join("Alice_CustomDress.upk").exists());
+
+    let reset_res = ModInstaller::safe_vanilla_reset(&profile).unwrap();
+    assert!(reset_res.success);
+
+    // Archivos de mods eliminados/restaurados
+    assert!(!win32.join("Late_Skin.tpf").exists(), "Late_Skin.tpf debió eliminarse con Safe Reset");
+    assert!(!cooked.join("Alice_CustomDress.upk").exists(), "Alice_CustomDress.upk debió eliminarse con Safe Reset");
+    assert_eq!(
+        fs::read(config.join("DefaultEngine.ini")).unwrap(),
+        b"VANILLA ENGINE CONFIG",
+        "DefaultEngine.ini debió restaurarse con Safe Reset"
+    );
+    // Archivos oficiales intactos
+    assert_eq!(fs::read(win32.join("AliceMadnessReturns.exe")).unwrap(), b"OFFICIAL EXE");
+    assert_eq!(fs::read(win32.join("PhysXCore.dll")).unwrap(), b"OFFICIAL PHYSX");
+    assert_eq!(fs::read(cooked.join("Startup.upk")).unwrap(), b"OFFICIAL STARTUP UPK");
+
+    // En el catálogo todo debe reconciliarse como inactivo
+    catalog.reconcile_active_state(&profile, &hash_cache);
+    assert!(
+        !catalog.categories.get("Config").and_then(|m| m.get("Alice 60FPS Unlock")).unwrap().is_active,
+        "Mod de Config debe ser inactivo tras Safe Reset"
+    );
+    assert!(
+        !catalog.categories.get("TexMod").and_then(|m| m.get("Late Dark Skin")).unwrap().is_active,
+        "Mod de TexMod debe ser inactivo tras Safe Reset"
+    );
+    assert!(
+        !catalog.categories.get("Packages").and_then(|m| m.get("Alice Custom Dress")).unwrap().is_active,
+        "Mod de Packages debe ser inactivo tras Safe Reset"
+    );
+}

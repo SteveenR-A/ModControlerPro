@@ -581,6 +581,15 @@ pub async fn safe_vanilla_reset(
 
         let res = ModInstaller::safe_vanilla_reset(&profile)?;
 
+        for cat_mods in catalog.categories.values_mut() {
+            for item in cat_mods.values_mut() {
+                item.is_active = false;
+                for c in &mut item.components {
+                    c.is_active = false;
+                }
+            }
+        }
+
         catalog.reconcile_active_state(&profile, &state.hash_cache);
         catalog.save(&cat_path)?;
 

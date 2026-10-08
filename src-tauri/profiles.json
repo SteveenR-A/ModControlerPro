@@ -332,12 +332,21 @@
       }
     ],
     "safe_reset_targets": [
+      "AliceGame/CookedPC/*.*",
+      "AliceGame/CookedPC/**",
+      "AliceGame/Config/*.ini",
       "Binaries/Win32/d3d9.dll",
       "Binaries/Win32/dxgi.dll",
+      "Binaries/Win32/dxgi.dll.disabled",
+      "Binaries/Win32/d3d11.dll",
       "Binaries/Win32/ReShade.ini",
       "Binaries/Win32/*.asi",
       "Binaries/Win32/*.tpf",
-      "Binaries/Win32/TexMod.exe"
+      "Binaries/Win32/*.def",
+      "Binaries/Win32/TexMod.exe",
+      "Binaries/Win32/*.fx",
+      "Binaries/Win32/reshade-shaders/*",
+      "Binaries/Win32/reshade-shaders/**"
     ],
     "supports_reshade": true,
     "supports_vortex_bridge": false,

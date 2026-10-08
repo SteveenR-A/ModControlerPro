@@ -306,6 +306,8 @@ impl ModInstaller {
             || relative.starts_with("data/wp/")
             || relative.starts_with("data/chr/")
             || relative.starts_with("sk_res/inject/textures/")
+            || relative.ends_with(".tpf")
+            || relative.ends_with(".def")
             || relative
                 .split('/')
                 .any(|part| part == "mods" || part == "~mods" || part == "mod")
@@ -626,6 +628,7 @@ impl ModInstaller {
                 && !target
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
+                && category != "Config"
             {
                 return Err(AppError::Custom(format!("{relative} ya existe y no pertenece a este mod. Se conserva el archivo original.")));
             }
@@ -737,11 +740,18 @@ impl ModInstaller {
                         if deployments.contains_key(&relative) {
                             continue;
                         }
+                        let name_low = Path::new(&relative)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase();
+                        if name_low.starts_with("default") && name_low.ends_with(".ini") {
+                            continue;
+                        }
                         let target = checked_join(&profile.get_active_game_dir(), &relative)?;
                         if target.is_file()
                             && Self::hash(&target)? == Self::hash(&source)?
                             && Self::allowed_reset(profile, &relative)
-                            && Self::temporary_target(&relative)
                         {
                             changes.insert(relative, None);
                         }
@@ -802,6 +812,8 @@ impl ModInstaller {
                 || root.starts_with("data/wp")
                 || root.starts_with("data/chr")
                 || root.starts_with("SK_Res/")
+                || root.eq_ignore_ascii_case("Binaries/Win32")
+                || root.eq_ignore_ascii_case("AliceGame/Config")
                 || root
                     .split('/')
                     .any(|s| s.eq_ignore_ascii_case("Mods") || s == "~mods" || s == "mod"))
@@ -815,6 +827,10 @@ impl ModInstaller {
             for entry in walkdir::WalkDir::new(dir).into_iter() {
                 let entry = entry.map_err(|e| AppError::Custom(e.to_string()))?;
                 if !entry.file_type().is_file() {
+                    continue;
+                }
+                let name_low = entry.file_name().to_string_lossy().to_lowercase();
+                if name_low.starts_with("default") && name_low.ends_with(".ini") {
                     continue;
                 }
                 let rel = entry

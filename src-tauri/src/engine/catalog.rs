@@ -544,22 +544,22 @@ impl GameCatalog {
                                 .collect();
 
                             if !meaningful_files.is_empty() {
-                                let matches = meaningful_files
-                                    .iter()
-                                    .filter(|f| target_dir.join(f).is_file())
-                                    .count();
-                                if matches == meaningful_files.len() {
-                                    active = true;
-                                } else if matches > 0 && item.is_active {
-                                    active = true;
+                                let mut matches = 0;
+                                for f in &meaningful_files {
+                                    let target_file = target_dir.join(f);
+                                    let mod_file = mod_folder.join(f);
+                                    if target_file.is_file() && mod_file.is_file() {
+                                        if let (Some(h_target), Some(h_mod)) = (
+                                            hash_cache.get_hash(&target_file),
+                                            hash_cache.get_hash(&mod_file),
+                                        ) {
+                                            if h_target == h_mod {
+                                                matches += 1;
+                                            }
+                                        }
+                                    }
                                 }
-                            } else {
-                                let matches = item
-                                    .files
-                                    .iter()
-                                    .filter(|f| target_dir.join(f).exists())
-                                    .count();
-                                if matches == item.files.len() && matches > 0 {
+                                if matches == meaningful_files.len() {
                                     active = true;
                                 }
                             }

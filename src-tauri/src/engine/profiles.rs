@@ -161,6 +161,33 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 modified = true;
             }
         }
+        if p.id == "alice_madness_returns" {
+            p.safe_reset_targets.retain(|t| t != "Binaries/Win32/*.dll");
+            let alice_targets = [
+                "AliceGame/CookedPC/*.*",
+                "AliceGame/CookedPC/**",
+                "AliceGame/Config/*.ini",
+                "Binaries/Win32/d3d9.dll",
+                "Binaries/Win32/dxgi.dll",
+                "Binaries/Win32/dxgi.dll.disabled",
+                "Binaries/Win32/d3d11.dll",
+                "Binaries/Win32/ReShade.ini",
+                "Binaries/Win32/*.asi",
+                "Binaries/Win32/*.tpf",
+                "Binaries/Win32/*.def",
+                "Binaries/Win32/TexMod.exe",
+                "Binaries/Win32/*.fx",
+                "Binaries/Win32/reshade-shaders/*",
+                "Binaries/Win32/reshade-shaders/**",
+            ];
+            for t in alice_targets {
+                let target = t.to_string();
+                if !p.safe_reset_targets.contains(&target) {
+                    p.safe_reset_targets.push(target);
+                    modified = true;
+                }
+            }
+        }
         p.update_installed_status();
     }
 
@@ -459,12 +486,21 @@ pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 },
             ],
             safe_reset_targets: vec![
+                "AliceGame/CookedPC/*.*".to_string(),
+                "AliceGame/CookedPC/**".to_string(),
+                "AliceGame/Config/*.ini".to_string(),
                 "Binaries/Win32/d3d9.dll".to_string(),
                 "Binaries/Win32/dxgi.dll".to_string(),
+                "Binaries/Win32/dxgi.dll.disabled".to_string(),
+                "Binaries/Win32/d3d11.dll".to_string(),
                 "Binaries/Win32/ReShade.ini".to_string(),
                 "Binaries/Win32/*.asi".to_string(),
                 "Binaries/Win32/*.tpf".to_string(),
+                "Binaries/Win32/*.def".to_string(),
                 "Binaries/Win32/TexMod.exe".to_string(),
+                "Binaries/Win32/*.fx".to_string(),
+                "Binaries/Win32/reshade-shaders/*".to_string(),
+                "Binaries/Win32/reshade-shaders/**".to_string(),
             ],
             supports_reshade: true,
             supports_vortex_bridge: false,

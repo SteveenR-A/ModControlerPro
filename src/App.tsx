@@ -169,6 +169,9 @@ export const App: React.FC = () => {
       return {
         ...prev,
         active_slots: nextSlots,
+        active_mods: willBeActive
+          ? Array.from(new Set([...(prev.active_mods || []), modName]))
+          : (prev.active_mods || []).filter((m) => m !== modName),
         reshade_active_preset:
           category === "ReShade"
             ? willBeActive
@@ -223,12 +226,35 @@ export const App: React.FC = () => {
 
   const handleSafeReset = async () => {
     if (!activeGame) return;
+    // Optimistic UI reset
+    setCatalog((prev) => {
+      const nextCats = { ...prev.categories };
+      for (const cat of Object.keys(nextCats)) {
+        const mods = { ...nextCats[cat] };
+        for (const k of Object.keys(mods)) {
+          mods[k] = { ...mods[k], is_active: false };
+        }
+        nextCats[cat] = mods;
+      }
+      return { ...prev, categories: nextCats };
+    });
+    setGameState((prev) =>
+      prev
+        ? {
+            ...prev,
+            active_slots: {},
+            active_mods: [],
+            reshade_active_preset: undefined,
+          }
+        : null
+    );
     try {
       const res = await api.safeVanillaReset(activeGame.id);
       addToast("success", res.message);
       refreshGameData();
     } catch (err: any) {
       addToast("error", err?.toString() || "Error al restaurar Vanilla.");
+      refreshGameData();
     }
   };
 
