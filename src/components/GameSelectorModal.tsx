@@ -133,10 +133,10 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleScanSteam = async () => {
+  const handleScanSteam = async (steamPath?: string) => {
     setIsScanningSteam(true);
     try {
-      const list = await api.detectSteamGames();
+      const list = await api.detectSteamGames(steamPath);
       // Deduplicación estricta por app_id y ruta normalizada
       const seenAppIds = new Set<number>();
       const seenPaths = new Set<string>();
@@ -471,7 +471,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                 </div>
 
                 <button
-                  onClick={handleScanSteam}
+                  onClick={() => handleScanSteam()}
                   disabled={isScanningSteam}
                   className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 text-xs font-bold transition-all cursor-pointer"
                 >
@@ -479,6 +479,15 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                   <span>{isScanningSteam ? "Escaneando..." : "Volver a Escanear"}</span>
                 </button>
               </div>
+
+              <button disabled={isScanningSteam} onClick={async () => {
+                try {
+                  const path = await api.pickFolder();
+                  if (path) await handleScanSteam(path);
+                } catch (err) { onToast("error", String(err)); }
+              }} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-xs text-gray-200 disabled:opacity-50">
+                <FolderOpen className="w-4 h-4" /> Seleccionar biblioteca Steam en otro disco
+              </button>
 
               {steamGames.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white/[0.02] border border-white/5 text-center text-gray-400 text-xs">

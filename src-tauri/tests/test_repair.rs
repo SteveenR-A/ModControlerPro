@@ -170,22 +170,138 @@ fn test_repair_from_zip_archive_strategy() {
         .exists());
 }
 
-#[test]
-fn test_repair_nier_live_catalog() {
-    let cat_path = std::path::PathBuf::from("library")
-        .join("nier_automata")
-        .join("catalog.json");
-    if !cat_path.exists() {
-        return;
-    }
+fn repair_fixture(files: &[&str]) -> (tempfile::TempDir, GameProfile, GameCatalog) {
+    let temp = tempdir().unwrap();
+    let mut profile = tauri_app_lib::engine::profiles::get_default_profiles(temp.path()).remove(0);
+    profile.game_path = temp.path().join("game").to_string_lossy().into_owned();
+    fs::create_dir_all(std::path::Path::new(&profile.game_path).join("data/pl")).unwrap();
+    let mut catalog = GameCatalog::default();
+    catalog.add_or_update(ModItem {
+        name: "Costume".into(),
+        category: "2B".into(),
+        path: profile
+            .get_library_dir()
+            .join("2B/Costume")
+            .to_string_lossy()
+            .into_owned(),
+        files: files.iter().map(|file| file.to_string()).collect(),
+        is_orphaned: true,
+        ..Default::default()
+    });
+    (temp, profile, catalog)
+}
 
-    let base_dir = std::path::PathBuf::from(".");
-    let profiles = tauri_app_lib::engine::profiles::load_profiles(&base_dir);
-    let nier_profile = profiles.into_iter().find(|p| p.id == "nier_automata");
-    if let Some(profile) = nier_profile {
-        let mut catalog = GameCatalog::load_or_create(&cat_path).unwrap();
-        let summary = ModRepairEngine::repair_game(&profile, &mut catalog, &cat_path).unwrap();
-        println!("Resumen de auto-reparación NieR: {:?}", summary);
-        assert_eq!(summary.failed_count, 0, "No debe fallar ninguna reparación");
+fn source_zip(temp: &std::path::Path, catalog: &mut GameCatalog, files: &[(&str, &[u8])]) {
+    let archive = temp.join("source.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+    for (name, bytes) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
     }
+    zip.finish().unwrap();
+    catalog.get_mod_mut("2B", "Costume").unwrap().source_archive =
+        Some(archive.to_string_lossy().into_owned());
+}
+
+#[test]
+fn repair_preserves_variant_paths_inside_archive_wrappers() {
+    let (temp, profile, mut catalog) = repair_fixture(&["Red/pl000d.dtt", "Blue/pl000d.dtt"]);
+    catalog.get_mod_mut("2B", "Costume").unwrap().variants = vec![
+        tauri_app_lib::engine::catalog::ModVariant {
+            id: "red".into(),
+            name: "Red".into(),
+            files: vec!["pl000d.dtt".into()],
+        },
+        tauri_app_lib::engine::catalog::ModVariant {
+            id: "blue".into(),
+            name: "Blue".into(),
+            files: vec!["pl000d.dtt".into()],
+        },
+    ];
+    source_zip(
+        temp.path(),
+        &mut catalog,
+        &[
+            ("Wrapper/Red/pl000d.dtt", b"red"),
+            ("Wrapper/Blue/pl000d.dtt", b"blue"),
+            ("Wrapper/preview.png", b"preview"),
+        ],
+    );
+    let summary = ModRepairEngine::repair_game(
+        &profile,
+        &mut catalog,
+        &profile.get_library_dir().join("catalog.json"),
+    )
+    .unwrap();
+    assert_eq!(summary.repaired_count, 1);
+    let directory = profile.get_library_dir().join("2B/Costume");
+    assert_eq!(fs::read(directory.join("Red/pl000d.dtt")).unwrap(), b"red");
+    assert_eq!(
+        fs::read(directory.join("Blue/pl000d.dtt")).unwrap(),
+        b"blue"
+    );
+    assert!(!directory.join("pl000d.dtt").exists());
+    assert!(!directory.join("Wrapper").exists());
+    assert!(catalog.categories["2B"]["Costume"].has_library_files(&directory));
+}
+
+#[test]
+fn repair_rejects_preview_only_archives_and_remains_retryable() {
+    let (temp, profile, mut catalog) = repair_fixture(&["pl000d.dtt"]);
+    source_zip(temp.path(), &mut catalog, &[("preview.png", b"preview")]);
+    for _ in 0..2 {
+        let summary = ModRepairEngine::repair_game(
+            &profile,
+            &mut catalog,
+            &profile.get_library_dir().join("catalog.json"),
+        )
+        .unwrap();
+        assert_eq!(summary.failed_count, 1);
+        assert_eq!(summary.repaired_count, 0);
+        assert!(catalog.categories["2B"]["Costume"].is_orphaned);
+    }
+    assert!(!profile.get_library_dir().join("catalog.json").exists());
+    assert!(!profile.get_library_dir().join("2B/Costume").exists());
+}
+
+#[test]
+fn rescue_requires_all_files_and_preserves_nested_paths() {
+    let (_temp, profile, mut catalog) = repair_fixture(&["nested/pl000d.dtt", "nested/pl000d.dat"]);
+    let source = std::path::Path::new(&profile.game_path).join("data/pl/nested");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("pl000d.dtt"), b"texture").unwrap();
+    let cat_path = profile.get_library_dir().join("catalog.json");
+    let partial = ModRepairEngine::repair_game(&profile, &mut catalog, &cat_path).unwrap();
+    assert_eq!(partial.failed_count, 1);
+    assert!(!profile.get_library_dir().join("2B/Costume").exists());
+    fs::write(source.join("pl000d.dat"), b"model").unwrap();
+    let complete = ModRepairEngine::repair_game(&profile, &mut catalog, &cat_path).unwrap();
+    assert_eq!(complete.repaired_count, 1);
+    assert_eq!(complete.results[0].recovered_from, "game_dir");
+    assert_eq!(
+        fs::read(
+            profile
+                .get_library_dir()
+                .join("2B/Costume/nested/pl000d.dtt")
+        )
+        .unwrap(),
+        b"texture"
+    );
+    assert_eq!(fs::read(source.join("pl000d.dat")).unwrap(), b"model");
+}
+
+#[test]
+fn catalog_detects_partial_mods_but_previews_are_optional() {
+    let (_temp, profile, mut catalog) = repair_fixture(&["pl000d.dtt", "preview.png"]);
+    let directory = profile.get_library_dir().join("2B/Costume");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("preview.png"), b"preview").unwrap();
+    catalog.validate_and_update_orphans_with_lib(Some(&profile.get_library_dir()));
+    assert!(catalog.categories["2B"]["Costume"].is_orphaned);
+    fs::write(directory.join("pl000d.dtt"), b"texture").unwrap();
+    fs::remove_file(directory.join("preview.png")).unwrap();
+    catalog.validate_and_update_orphans_with_lib(Some(&profile.get_library_dir()));
+    assert!(!catalog.categories["2B"]["Costume"].is_orphaned);
+    assert!(catalog.categories["2B"]["Costume"].preview_image.is_none());
 }

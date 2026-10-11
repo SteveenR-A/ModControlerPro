@@ -9,7 +9,7 @@ import { VortexBridgeTab } from "./components/VortexBridgeTab";
 import { ReShadeStudio } from "./components/ReShadeStudio";
 import { ImportModal } from "./components/ImportModal";
 import { GameSelectorModal } from "./components/GameSelectorModal";
-import { SettingsModal } from "./components/SettingsModal";
+import { themes } from "./lib/themes";
 import { SettingsView } from "./components/SettingsView";
 import { ToastContainer, ToastMessage } from "./components/Toast";
 import { OrphanBanner } from "./components/OrphanBanner";
@@ -23,7 +23,10 @@ export const App: React.FC = () => {
   const [gameState, setGameState] = useState<GameStateResponse | null>(null);
   const [currentTab, setCurrentTab] = useState<string>("library");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [theme, setTheme] = useState<string>("yorha");
+  const [theme, setTheme] = useState<string>(() => {
+    const saved = localStorage.getItem("mcp_theme");
+    return themes.some((theme) => theme.id === saved) ? saved! : "yorha";
+  });
   const [untrackedGroups, setUntrackedGroups] = useState<UntrackedModGroup[]>([]);
   const [isAdopting, setIsAdopting] = useState<boolean>(false);
   const [isRepairing, setIsRepairing] = useState<boolean>(false);
@@ -36,7 +39,6 @@ export const App: React.FC = () => {
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
   const [importInitialPath, setImportInitialPath] = useState<string>("");
   const [isGameSelectorOpen, setIsGameSelectorOpen] = useState<boolean>(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -77,6 +79,13 @@ export const App: React.FC = () => {
     }
   }, [activeGame?.id]);
 
+  useEffect(() => {
+    if ((currentTab === "vortex" && !activeGame?.supports_vortex_bridge)
+      || (currentTab === "reshade" && !activeGame?.supports_reshade)) {
+      setCurrentTab("library");
+    }
+  }, [activeGame?.id, activeGame?.supports_vortex_bridge, activeGame?.supports_reshade, currentTab]);
+
   // Cargar catálogo y estado del juego activo
   const refreshGameData = useCallback(async () => {
     if (!activeGame) return;
@@ -115,9 +124,16 @@ export const App: React.FC = () => {
     };
   }, [refreshGameData]);
 
+  useEffect(() => {
+    api.getGraphicsMode().then(mode => {
+      document.body.dataset.graphics = mode;
+    }).catch(err => console.warn("No se pudo obtener el modo gráfico", err));
+  }, []);
+
   // Manejador de tema visual
   useEffect(() => {
     document.body.setAttribute("data-theme", theme);
+    localStorage.setItem("mcp_theme", theme);
   }, [theme]);
 
   // Acciones de mods con actualización optimista inmediata
@@ -161,17 +177,23 @@ export const App: React.FC = () => {
     setGameState((prev) => {
       if (!prev) return null;
       const nextSlots = { ...prev.active_slots };
-      if (willBeActive) {
-        nextSlots[category] = modName;
+      const previousNames = (prev.active_slots[category] || "").split(", ").filter(Boolean);
+      const nextNames = isSlotBased
+        ? (willBeActive ? [modName] : [])
+        : [...previousNames.filter((name) => name !== modName), ...(willBeActive ? [modName] : [])];
+      if (nextNames.length) {
+        nextSlots[category] = nextNames.join(", ");
       } else {
         delete nextSlots[category];
       }
+      const removedNames = new Set(isSlotBased ? previousNames : [modName]);
+      const remainingMods = (prev.active_mods || []).filter((name) => !removedNames.has(name));
       return {
         ...prev,
         active_slots: nextSlots,
         active_mods: willBeActive
-          ? Array.from(new Set([...(prev.active_mods || []), modName]))
-          : (prev.active_mods || []).filter((m) => m !== modName),
+          ? Array.from(new Set([...remainingMods, modName]))
+          : remainingMods,
         reshade_active_preset:
           category === "ReShade"
             ? willBeActive
@@ -384,7 +406,7 @@ export const App: React.FC = () => {
     : [];
 
   return (
-    <div className="flex h-screen w-screen bg-[var(--bg-primary)] text-[var(--text-main)] overflow-hidden font-sans">
+    <div className="flex h-dvh w-full bg-[var(--bg-primary)] text-[var(--text-main)] overflow-hidden font-sans">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       {/* Sidebar */}
@@ -399,7 +421,7 @@ export const App: React.FC = () => {
       />
 
       {/* Main Layout Area */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="min-w-0 min-h-0 flex-1 flex flex-col h-full overflow-hidden">
         <TopBar
           activeGame={activeGame}
           gameState={gameState}
@@ -428,9 +450,10 @@ export const App: React.FC = () => {
         />
 
         {/* Tab Content */}
-        <main className="flex-1 overflow-hidden">
+        <main className="min-w-0 min-h-0 flex-1 overflow-hidden">
           {currentTab === "library" && (
             <VirtualModGrid
+              key={activeGame?.id}
               gameId={activeGame?.id || ""}
               categories={validCategories}
               mods={allMods}
@@ -442,11 +465,13 @@ export const App: React.FC = () => {
               onOpenImport={() => setIsImportOpen(true)}
               onRepairMod={handleRepairSingleMod}
               onModUpdated={refreshGameData}
+              onError={(message) => addToast("error", message)}
             />
           )}
 
           {currentTab === "vortex" && (
             <VortexBridgeTab
+              key={activeGame?.id}
               activeGame={activeGame}
               onImportArchive={(arcPath) => {
                 setImportInitialPath(arcPath);
@@ -459,6 +484,7 @@ export const App: React.FC = () => {
 
           {currentTab === "reshade" && (
             <ReShadeStudio
+              key={activeGame?.id}
               activeGame={activeGame}
               activePresetName={gameState?.reshade_active_preset}
               presets={reshadePresets}
@@ -470,9 +496,11 @@ export const App: React.FC = () => {
 
           {currentTab === "settings" && (
             <SettingsView
+              key={activeGame?.id}
               activeGame={activeGame}
               currentTheme={theme}
               onChangeTheme={setTheme}
+              onRefresh={loadGames}
               onSaveGamePath={async (p) => {
                 if (activeGame) {
                   await api.saveGamePath(activeGame.id, p);
@@ -488,6 +516,7 @@ export const App: React.FC = () => {
 
       {/* Modals */}
       <ImportModal
+        key={`${activeGame?.id}:${isImportOpen}`}
         isOpen={isImportOpen}
         initialPath={importInitialPath}
         onClose={() => {
@@ -513,7 +542,7 @@ export const App: React.FC = () => {
           if (found && found.id !== activeGame?.id) {
             localStorage.setItem("mcp_last_active_game_id", found.id);
             gameDataRequests.current.selectGame(found.id);
-                setCatalog({ categories: {} });
+            setCatalog({ categories: {} });
             setGameState(null);
             setUntrackedGroups([]);
             setActiveGame(found);
@@ -523,20 +552,6 @@ export const App: React.FC = () => {
         onToast={addToast}
       />
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        activeGame={activeGame}
-        currentTheme={theme}
-        onChangeTheme={setTheme}
-        onSaveGamePath={async (p) => {
-          if (activeGame) {
-            await api.saveGamePath(activeGame.id, p);
-            addToast("success", "Ruta del juego actualizada.");
-            loadGames();
-          }
-        }}
-      />
     </div>
   );
 };

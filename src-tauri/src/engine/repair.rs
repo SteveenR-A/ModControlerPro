@@ -48,7 +48,7 @@ impl ModRepairEngine {
                 ))
             })?;
 
-        if !mod_item.is_orphaned && Path::new(&mod_item.path).exists() {
+        if !mod_item.is_orphaned && mod_item.has_library_files(Path::new(&mod_item.path)) {
             return Ok(ModRepairResult {
                 mod_name: mod_item.name.clone(),
                 category: mod_item.category.clone(),
@@ -81,7 +81,7 @@ impl ModRepairEngine {
 
         for (_cat_name, mods) in catalog.categories.iter_mut() {
             for (_name, item) in mods.iter_mut() {
-                let is_orphan = item.is_orphaned || !Path::new(&item.path).exists();
+                let is_orphan = item.is_orphaned || !item.has_library_files(Path::new(&item.path));
                 if is_orphan {
                     item.is_orphaned = true;
                     total_orphans += 1;
@@ -120,7 +120,7 @@ impl ModRepairEngine {
         let candidates = [target_mod_dir.clone(), lib_dir.join(&item.name)];
 
         for cand in &candidates {
-            if cand.is_dir() {
+            if item.has_library_files(cand) {
                 if let Ok(entries) = fs::read_dir(cand) {
                     if entries.flatten().count() > 0 {
                         item.path = cand.to_string_lossy().to_string();
@@ -266,73 +266,81 @@ impl ModRepairEngine {
         archive_path: &Path,
         dest_dir: &Path,
     ) -> Result<String, AppError> {
-        fs::create_dir_all(dest_dir)?;
-
         let entries = Extractor::list_archive_entries(archive_path)?;
         let mut mappings: Vec<FileMapping> = Vec::new();
+        let expected: std::collections::BTreeSet<_> = item.library_files().cloned().collect();
 
-        // Si el catálogo ya conocía los nombres de archivo exactos, mapearlos
-        if !item.files.is_empty() {
-            for norm_entry in &entries {
-                let norm = norm_entry.replace('\\', "/");
-                let fn_opt = norm.split('/').last();
-                if let Some(filename) = fn_opt {
-                    let is_mod_file = item.files.iter().any(|f| {
-                        f.eq_ignore_ascii_case(filename)
-                            || f.replace('\\', "/").eq_ignore_ascii_case(&norm)
-                    });
-                    let is_preview = filename.to_lowercase().starts_with("preview.")
-                        || filename.ends_with(".png")
-                        || filename.ends_with(".jpg")
-                        || filename.ends_with(".jpeg")
-                        || filename.ends_with(".webp");
-
-                    if is_mod_file || is_preview {
-                        mappings.push(FileMapping {
-                            internal_path: norm.clone(),
-                            target_relative_path: filename.to_string(),
-                            file_name: filename.to_string(),
-                        });
-                    }
-                }
+        for file in &expected {
+            let relative = super::storage::relative_path(file)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let lower = relative.to_lowercase();
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    let entry = entry.replace('\\', "/").to_lowercase();
+                    entry == lower || entry.ends_with(&format!("/{lower}"))
+                })
+                .collect();
+            // A flat catalog may refer to a file inside an archive wrapper folder.
+            // Multiple matches are ambiguous: never choose a variant arbitrarily.
+            if matching.len() != 1 {
+                return Err(AppError::Archive(format!(
+                    "No se puede recuperar de forma inequívoca el archivo {file}"
+                )));
             }
+            mappings.push(FileMapping {
+                internal_path: matching[0].replace('\\', "/"),
+                target_relative_path: relative.clone(),
+                file_name: Path::new(&relative)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            });
         }
 
-        // Si mappings está vacío, recurrir al analizador heurístico según perfil
-        if mappings.is_empty() {
+        if expected.is_empty() {
             let proposal =
                 ModDetector::analyze_entries(&entries, profile, &archive_path.to_string_lossy());
             mappings = proposal.file_mappings;
+        }
 
-            // También asegurar imágenes de portada
-            for norm_entry in &entries {
-                let norm = norm_entry.replace('\\', "/");
-                if let Some(filename) = norm.split('/').last() {
-                    let lower = filename.to_lowercase();
-                    if lower.starts_with("preview.")
-                        || lower.ends_with(".png")
-                        || lower.ends_with(".jpg")
-                        || lower.ends_with(".webp")
-                    {
-                        if !mappings
-                            .iter()
-                            .any(|m| m.file_name.eq_ignore_ascii_case(filename))
-                        {
-                            mappings.push(FileMapping {
-                                internal_path: norm.clone(),
-                                target_relative_path: filename.to_string(),
-                                file_name: filename.to_string(),
-                            });
-                        }
-                    }
-                }
+        // Preview images are optional and must never be the only recovered payload.
+        if mappings.is_empty()
+            || mappings
+                .iter()
+                .all(|mapping| mapping.file_name.to_lowercase().starts_with("preview."))
+        {
+            return Err(AppError::Archive(
+                "No hay archivos del mod para recuperar".into(),
+            ));
+        }
+        for entry in &entries {
+            let normalized = entry.replace('\\', "/");
+            let filename = normalized.rsplit('/').next().unwrap_or("");
+            let lower = filename.to_lowercase();
+            if lower.starts_with("preview.")
+                && !mappings
+                    .iter()
+                    .any(|m| m.file_name.eq_ignore_ascii_case(filename))
+            {
+                mappings.push(FileMapping {
+                    internal_path: normalized.clone(),
+                    target_relative_path: filename.into(),
+                    file_name: filename.into(),
+                });
             }
         }
 
-        let extracted = Extractor::extract_archive(archive_path, dest_dir, &mappings)?;
+        let extracted = if expected.is_empty() {
+            Extractor::extract_archive(archive_path, dest_dir, &mappings)?
+        } else {
+            Extractor::extract_archive_preserving_paths(archive_path, dest_dir, &mappings)?
+        };
 
         // Actualizar lista de archivos si estaba vacía
-        if item.files.is_empty() {
+        if expected.is_empty() {
             item.files = extracted
                 .iter()
                 .filter_map(|p| {
@@ -342,10 +350,7 @@ impl ModRepairEngine {
                 })
                 .filter(|name| {
                     let l = name.to_lowercase();
-                    !l.starts_with("preview.")
-                        && !l.ends_with(".png")
-                        && !l.ends_with(".jpg")
-                        && !l.ends_with(".webp")
+                    !l.rsplit('/').next().unwrap_or("").starts_with("preview.")
                 })
                 .collect();
         }
@@ -379,35 +384,37 @@ impl ModRepairEngine {
             return None;
         }
 
-        let mut copied_files = Vec::new();
-        for file in &item.files {
-            let src_file = search_dir.join(file);
-            if src_file.is_file() {
-                let _ = fs::create_dir_all(dest_dir);
-                let target_file = dest_dir.join(file);
-                if fs::copy(&src_file, &target_file).is_ok() {
-                    copied_files.push(file.clone());
-                }
+        let files: std::collections::BTreeSet<_> = item.library_files().cloned().collect();
+        if files.is_empty() {
+            return None;
+        }
+        fs::create_dir_all(profile.get_library_dir()).ok()?;
+        let staging = tempfile::tempdir_in(profile.get_library_dir()).ok()?;
+        for file in &files {
+            let source = super::storage::checked_join(&search_dir, file).ok()?;
+            let staged = super::storage::checked_join(staging.path(), file).ok()?;
+            if !source.is_file() {
+                return None;
             }
+            super::storage::atomic_copy(&source, &staged).ok()?;
+        }
+        for file in &files {
+            let source = super::storage::checked_join(staging.path(), file).ok()?;
+            let target = super::storage::checked_join(dest_dir, file).ok()?;
+            super::storage::atomic_copy(&source, &target).ok()?;
         }
 
-        // Comprobar si hay alguna previsualización en la carpeta del juego
-        let preview_candidates = ["preview.png", "preview.webp", "preview.jpg"];
-        for prev in preview_candidates {
-            let prev_src = search_dir.join(prev);
-            if prev_src.is_file() {
-                let _ = fs::copy(&prev_src, dest_dir.join(prev));
+        for preview in ["preview.png", "preview.webp", "preview.jpg"] {
+            let source = super::storage::checked_join(&search_dir, preview).ok()?;
+            if source.is_file() {
+                let target = super::storage::checked_join(dest_dir, preview).ok()?;
+                let _ = super::storage::atomic_copy(&source, &target);
                 break;
             }
         }
-
-        if !copied_files.is_empty() {
-            Some(format!(
-                "Archivos rescatados y adoptados desde la carpeta activa del juego ({} archivos).",
-                copied_files.len()
-            ))
-        } else {
-            None
-        }
+        Some(format!(
+            "Archivos rescatados y adoptados desde la carpeta activa del juego ({} archivos).",
+            files.len()
+        ))
     }
 }

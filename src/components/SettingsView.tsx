@@ -16,6 +16,7 @@ interface SettingsViewProps {
   currentTheme: string;
   onChangeTheme: (theme: string) => void;
   onSaveGamePath: (newPath: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
   onToast?: (type: "success" | "error" | "info", msg: string) => void;
 }
 
@@ -25,9 +26,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeTheme,
   onSaveGamePath,
   onToast,
+  onRefresh,
 }) => {
   const [gamePath, setGamePath] = useState(activeGame?.game_path || "");
   const [isBrowsing, setIsBrowsing] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [appDataPath, setAppDataPath] = useState("");
+  const [platform, setPlatform] = useState("");
+  const folderLabel = platform === "windows" ? "Abrir Explorador de Windows 11" : "Abrir selector de carpetas";
+  useEffect(() => {
+    api.getAppDataDirPath().then(setAppDataPath).catch(err => onToast?.("error", String(err)));
+    api.getPlatform().then(setPlatform).catch(err => onToast?.("error", String(err)));
+  }, []);
+  const handleImportWindows = async () => {
+    if (!activeGame) return;
+    const gameId = activeGame.id;
+    setIsImporting(true);
+    try {
+      const source = await api.pickFolder();
+      if (!source) return;
+      const report = await api.importWindowsLibrary(gameId, source);
+      onToast?.(report.missing.length ? "info" : "success",
+        `${report.imported} mods importados; ${report.skipped} omitidos; ${report.missing.length} sin archivos.${report.missing.length ? ` Faltan: ${report.missing.join(", ")}` : ""}`);
+      await onRefresh();
+    } catch (err) { onToast?.("error", `No se pudo importar la biblioteca: ${err}`); }
+    finally { setIsImporting(false); }
+  };
 
   useEffect(() => {
     setGamePath(activeGame?.game_path || "");
@@ -43,7 +67,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (onToast) {
           onToast(
             "success",
-            `Ruta vinculada mediante el Explorador de Windows.`,
+            `Carpeta del juego vinculada.`,
           );
         }
       }
@@ -78,7 +102,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
         <p className="text-xs text-gray-400">
           Personaliza la estética del sistema de mods y administra la ubicación
-          de tus juegos en Windows.
+          de tus juegos en Windows y Linux.
         </p>
       </div>
 
@@ -162,7 +186,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           </div>
 
-          {gamePath ? (
+          {activeGame?.is_installed && gamePath === activeGame.game_path ? (
             <div className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Ruta Vinculada</span>
@@ -181,14 +205,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* Primary Action Button: Windows 11 Explorer */}
             <button
               onClick={handleBrowseWithExplorer}
-              disabled={isBrowsing}
+              disabled={isBrowsing || !activeGame}
               className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[#d4b26f] to-[#e5c380] hover:from-[#e0be7b] hover:to-[#f0ce8c] text-black text-xs font-bold transition-all shadow-md shadow-[#d4b26f]/25 active:scale-[0.99] cursor-pointer shrink-0 disabled:opacity-50"
             >
               <FolderOpen className="w-4 h-4 text-black stroke-[2.2]" />
               <span>
                 {isBrowsing
                   ? "Abriendo Explorador..."
-                  : "Abrir Explorador de Windows 11"}
+                  : folderLabel}
               </span>
             </button>
 
@@ -206,6 +230,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* Save Button (for manual edits) */}
             <button
               onClick={handleManualSave}
+              disabled={!activeGame}
               className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-gray-200 text-xs font-semibold transition-all cursor-pointer shrink-0"
               title="Guardar cambios manuales"
             >
@@ -217,7 +242,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-2 text-[11px] text-gray-400">
             <span className="text-gray-500 font-mono">Tip:</span> Al pulsar{" "}
             <strong className="text-gray-300">
-              "Abrir Explorador de Windows 11"
+              {folderLabel}
             </strong>
             , puedes navegar directamente por tus carpetas y seleccionar el
             directorio del juego sin tener que escribir la ruta a mano.
@@ -233,13 +258,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>Almacenamiento de Datos y Biblioteca (AppData)</span>
           </h2>
           <p className="text-xs text-gray-400 mt-1">
-            Mod Controler Pro sigue el estándar oficial de Windows almacenando
-            tus catálogos, capturas y perfiles en el directorio seguro de
-            usuario (
-            <code className="text-[#d4b26f] bg-black/40 px-1 py-0.5 rounded font-mono">
-              %APPDATA%\ModControlerPro
-            </code>
-            ).
+            Tus catálogos, capturas y perfiles se guardan de forma persistente
+            en tu carpeta de usuario, con una biblioteca separada para cada juego.
           </p>
         </div>
 
@@ -249,7 +269,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Carpeta de Datos de la Aplicación
             </span>
             <span className="text-[11px] text-gray-400 font-mono select-text">
-              %APPDATA%\ModControlerPro (o carpeta local en desarrollo)
+              {appDataPath || "Cargando ubicación…"}
             </span>
           </div>
 
@@ -260,7 +280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 if (onToast)
                   onToast(
                     "success",
-                    "Carpeta de datos abierta en el Explorador de Windows.",
+                    "Carpeta de datos abierta.",
                   );
               } catch (err: any) {
                 if (onToast) onToast("error", `Error al abrir carpeta: ${err}`);
@@ -269,16 +289,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-gray-200 text-xs font-semibold transition-all cursor-pointer shrink-0"
           >
             <FolderOpen className="w-4 h-4 text-[#d4b26f]" />
-            <span>Abrir Carpeta en Windows</span>
+            <span>Abrir carpeta de datos</span>
           </button>
         </div>
       </div>
+
+      <div className="flex flex-col gap-4 border-t border-white/5 pt-6">
+        <h3 className="text-sm font-bold text-gray-100">Recuperar biblioteca de Windows 11</h3>
+        <p className="text-xs text-gray-400">
+          Selecciona la carpeta ModControlerPro de AppData\Roaming en Windows o su copia de seguridad.
+          Se copiarán los mods de {activeGame?.name || "tu juego seleccionado"}, conservando portadas y variantes.
+          Los mods existentes se omiten y los importados quedan sin activar.
+        </p>
+        <button disabled={!activeGame || isImporting} onClick={handleImportWindows}
+          className="self-start flex items-center gap-2 px-4 py-3 rounded-xl bg-white/5 text-sm text-gray-200 disabled:opacity-50">
+          <FolderOpen className="w-4 h-4" /> {isImporting ? "Importando…" : "Seleccionar biblioteca de Windows e importar"}
+        </button>
+      </div>
+      {activeGame?.supports_vortex_bridge && (
+        <div className="flex flex-col gap-3 border-t border-white/5 pt-6">
+          <h3 className="text-sm font-bold text-gray-100">Descargas de Vortex — {activeGame.name}</h3>
+          <p className="text-xs text-gray-400 font-mono break-all">{activeGame.vortex_downloads || "Selecciona la carpeta de descargas de este juego"}</p>
+          <button onClick={async () => {
+            const gameId = activeGame.id;
+            try {
+              const path = await api.pickFolder(activeGame.vortex_downloads || undefined);
+              if (path) {
+                await api.saveVortexPath(gameId, path);
+                await onRefresh();
+                onToast?.("success", "Carpeta de descargas de Vortex guardada.");
+              }
+            } catch (err) { onToast?.("error", String(err)); }
+          }} className="self-start flex items-center gap-2 px-4 py-3 rounded-xl bg-white/5 text-sm text-gray-200">
+            <FolderOpen className="w-4 h-4" /> Seleccionar descargas de Vortex
+          </button>
+        </div>
+      )}
 
       {/* App Version Info Footer */}
       <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
         <span>Mod Controler Pro — Universal Game Mod Manager</span>
         <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/5 text-[#d4b26f] font-mono font-bold">
-          Versión 1.2.0 (Release)
+          Versión 1.3.1
         </span>
       </div>
     </div>

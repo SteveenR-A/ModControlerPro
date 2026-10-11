@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { PackageOpen, Sparkles } from "lucide-react";
 import { GameCategory, ModItem } from "../types";
@@ -17,6 +17,7 @@ interface VirtualModGridProps {
   onOpenImport: () => void;
   onRepairMod?: (category: string, modName: string) => void;
   onModUpdated?: () => void;
+  onError: (message: string) => void;
 }
 
 export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
@@ -31,6 +32,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   onOpenImport,
   onRepairMod,
   onModUpdated,
+  onError,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -52,7 +54,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   }, [gameId]);
 
   // Verifica si un mod está actualmente activo en el juego
-  const checkIsActive = (mod: ModItem): boolean => {
+  const checkIsActive = useCallback((mod: ModItem): boolean => {
     // Si estamos filtrando por una categoría secundaria (ej: "Weapon") y el mod contiene piezas de esa categoría
     if (selectedCategory !== "ALL" && selectedCategory !== mod.category) {
       const comp = mod.components?.find((c) => c.category === selectedCategory);
@@ -75,10 +77,10 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
       mod.is_active ||
       list.includes(mod.name)
     );
-  };
+  }, [selectedCategory, activeSlots]);
 
   // Filtrado por categoría y búsqueda, con priorización de activos arriba y orden alfabético A-Z
-  const filteredMods = mods
+  const filteredMods = useMemo(() => mods
     .filter((mod) => {
       // Visibilidad en ambas pestañas: visible en su categoría primaria y en cualquier categoría donde tenga componentes
       const matchesCategory =
@@ -108,7 +110,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
         numeric: true,
         sensitivity: "base",
       });
-    });
+    }), [mods, selectedCategory, searchQuery, checkIsActive]);
 
   // Optimización de rendimiento: Precomputar conteos y estados activos de mods por categoría
   const categoryStats = useMemo(() => {
@@ -165,12 +167,24 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
     return { counts, hasActiveMod };
   }, [mods, activeSlots, categories]);
 
+  const rows = useMemo(() => {
+    const result: ModItem[][] = [];
+    for (let index = 0; index < filteredMods.length; index += columns) {
+      result.push(filteredMods.slice(index, index + columns));
+    }
+    return result;
+  }, [filteredMods, columns]);
+  const getRowKey = useCallback((index: number) =>
+    rows[index].map(m => `${m.category}:${m.name}`).join("|"), [rows]);
+
   const rowVirtualizer = useVirtualizer({
-    count: Math.ceil(filteredMods.length / columns),
+    count: rows.length,
+    useFlushSync: false,
+    useAnimationFrameWithResizeObserver: true,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 350,
     overscan: 3,
-    getItemKey: (index) => filteredMods.slice(index * columns, (index + 1) * columns).map((m) => m.category + ":" + m.name).join("|"),
+    getItemKey: getRowKey,
   });
   useEffect(() => {
     rowVirtualizer.scrollToOffset(0);
@@ -178,7 +192,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   useEffect(() => { rowVirtualizer.measure(); }, [columns]);
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden p-6">
+    <div className="min-w-0 min-h-0 flex-1 flex flex-col h-full overflow-hidden p-4 lg:p-6">
       {/* Category Pills Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-4 mb-2 shrink-0 select-none">
         <button
@@ -230,7 +244,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
       </div>
 
       {/* Mods Grid */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto pr-1">
+      <div ref={scrollRef} className="min-w-0 min-h-0 flex-1 overflow-y-auto pr-1" style={{ scrollbarGutter: "stable" }}>
         {filteredMods.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 text-gray-500">
             <div className="w-16 h-16 rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-center text-gray-400 mb-4">
@@ -256,7 +270,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
               <div key={row.key} data-index={row.index} ref={rowVirtualizer.measureElement}
                 className="grid gap-4 pb-4"
                 style={{ position: "absolute", top: row.start, width: "100%", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-            {filteredMods.slice(row.index * columns, (row.index + 1) * columns).map((mod) => {
+            {rows[row.index].map((mod) => {
               const isModActive = checkIsActive(mod);
 
               return (
@@ -273,7 +287,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
                       if (comp) {
                         api.toggleModComponent(gameId, mod.category, mod.name, comp.id).then(() => {
                           if (onModUpdated) onModUpdated();
-                        });
+                        }).catch((error) => onError(`No se pudo alternar el componente: ${error}`));
                         return;
                       }
                     }
@@ -283,6 +297,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
                   onRename={(newName) => onRename(mod.category, mod.name, newName)}
                   onRepair={() => onRepairMod?.(mod.category, mod.name)}
                   onModUpdated={onModUpdated}
+                  onError={onError}
                 />
               );
             })}

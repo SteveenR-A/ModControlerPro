@@ -126,6 +126,7 @@ export const ReShadeStudio: React.FC<ReShadeStudioProps> = ({
         <div className="mt-4">
           <button
             onClick={handleToggleOfficialPreset}
+            disabled={!activeGame || presets.length === 0}
             className={`w-full py-3 rounded-xl font-bold text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer ${
               isOfficialPresetActive
                 ? "bg-purple-600 hover:bg-purple-500 text-white shadow-purple-900/30"
@@ -168,7 +169,7 @@ export const ReShadeStudio: React.FC<ReShadeStudioProps> = ({
         <div className="mt-4">
           <button
             onClick={handleToggleBlackScreen}
-            disabled={isLoading}
+            disabled={isLoading || !activeGame || !reshadeStatus.has_reshade}
             className={`w-full py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer ${
               reshadeStatus.is_disabled
                 ? "border border-emerald-500/60 bg-emerald-950/30 text-emerald-400 hover:bg-emerald-950/50 shadow-md shadow-emerald-950/40"

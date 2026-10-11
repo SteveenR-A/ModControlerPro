@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Upload,
   X,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { GameProfile, ModProposal } from "../types";
 import { api } from "../lib/api";
+import { GameDataRequests } from "../lib/gameDataRequests";
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -57,6 +58,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   // Estado para la Cola de Importación Múltiple (Batch Import)
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const analysisRequests = useRef(new GameDataRequests());
+  analysisRequests.current.selectGame(isOpen ? activeGame?.id || null : null);
+
+  useEffect(() => {
+    analysisRequests.current.selectGame(isOpen ? activeGame?.id || null : null);
+    return () => analysisRequests.current.selectGame(null);
+  }, [isOpen, activeGame?.id]);
 
   useEffect(() => {
     if (initialPath && isOpen) {
@@ -83,16 +91,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const handleAnalyzeSingle = async (path: string) => {
     if (!activeGame || !path.trim()) return;
     setIsAnalyzing(true);
-    try {
-      const result = await api.analyzeArchive(activeGame.id, path.trim());
-      setProposal(result);
-      setEditedName(result.clean_name);
-      setEditedCategory(result.primary_category);
-    } catch (err: any) {
-      onError(err?.toString() || "Error al inspeccionar archivo.");
-    } finally {
-      setIsAnalyzing(false);
-    }
+    setProposal(null);
+    await analysisRequests.current.run(activeGame.id,
+      () => api.analyzeArchive(activeGame.id, path.trim()),
+      (result) => {
+        setProposal(result);
+        setEditedName(result.clean_name);
+        setEditedCategory(result.primary_category);
+        setIsAnalyzing(false);
+      },
+      (error) => {
+        onError(String(error));
+        setIsAnalyzing(false);
+      },
+    );
   };
 
   // Encolar múltiples archivos y analizarlos en paralelo
@@ -122,6 +134,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     });
 
     setBatchQueue((prev) => [...prev, ...newItems]);
+    analysisRequests.current.selectGame(null);
+    analysisRequests.current.selectGame(activeGame.id);
+    setIsAnalyzing(false);
     setProposal(null); // Entrar a modo cola
 
     // Analizar cada uno

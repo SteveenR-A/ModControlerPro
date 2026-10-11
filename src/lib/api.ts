@@ -15,9 +15,18 @@ import {
   NewCustomGamePayload,
   ModRepairResult,
   GameRepairSummary,
+  UntrackedModGroup,
 } from "../types";
 
 export const api = {
+  getGraphicsMode: async (): Promise<string> => invoke("get_graphics_mode"),
+  getPlatform: async (): Promise<string> => invoke("get_platform"),
+  importWindowsLibrary: async (gameId: string, sourceDir: string): Promise<{ imported: number; skipped: number; missing: string[] }> => {
+    return await invoke("import_windows_library", { gameId, sourceDir });
+  },
+  saveVortexPath: async (gameId: string, newPath: string | null): Promise<void> => {
+    return await invoke("save_vortex_path", { gameId, newPath });
+  },
   getGames: async (): Promise<GameProfile[]> => {
     return await invoke<GameProfile[]>("get_games");
   },
@@ -95,8 +104,8 @@ export const api = {
     return await invoke<boolean>("save_game_path", { gameId, newPath });
   },
 
-  scanUntrackedMods: async (gameId: string): Promise<any[]> => {
-    return await invoke<any[]>("scan_untracked_mods", { gameId });
+  scanUntrackedMods: async (gameId: string): Promise<UntrackedModGroup[]> => {
+    return await invoke<UntrackedModGroup[]>("scan_untracked_mods", { gameId });
   },
 
   adoptUntrackedMods: async (gameId: string, groupIds: string[] = []): Promise<ModItem[]> => {
@@ -111,8 +120,8 @@ export const api = {
     return await invoke<ReshadeBlackScreenStatus>("toggle_reshade_black_screen", { gameId });
   },
 
-  detectSteamGames: async (): Promise<SteamGameDetected[]> => {
-    return await invoke<SteamGameDetected[]>("detect_steam_games");
+  detectSteamGames: async (steamPath?: string): Promise<SteamGameDetected[]> => {
+    return await invoke<SteamGameDetected[]>("detect_steam_games", { steamPath: steamPath || null });
   },
 
   addCustomGame: async (payload: NewCustomGamePayload): Promise<GameProfile> => {

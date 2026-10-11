@@ -25,7 +25,8 @@ impl SteamDetector {
             use winreg::RegKey;
 
             // 1. HKCU\Software\Valve\Steam -> SteamPath
-            if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam") {
+            if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam")
+            {
                 if let Ok(path_str) = hkcu.get_value::<String, _>("SteamPath") {
                     let p = PathBuf::from(path_str.replace('/', "\\"));
                     if p.exists() {
@@ -35,7 +36,9 @@ impl SteamDetector {
             }
 
             // 2. HKLM\SOFTWARE\WOW6432Node\Valve\Steam -> InstallPath
-            if let Ok(hklm) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\Valve\Steam") {
+            if let Ok(hklm) =
+                RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\Valve\Steam")
+            {
                 if let Ok(path_str) = hklm.get_value::<String, _>("InstallPath") {
                     let p = PathBuf::from(path_str.replace('/', "\\"));
                     if p.exists() {
@@ -45,7 +48,9 @@ impl SteamDetector {
             }
 
             // 3. HKLM\SOFTWARE\Valve\Steam -> InstallPath
-            if let Ok(hklm) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Valve\Steam") {
+            if let Ok(hklm) =
+                RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Valve\Steam")
+            {
                 if let Ok(path_str) = hklm.get_value::<String, _>("InstallPath") {
                     let p = PathBuf::from(path_str.replace('/', "\\"));
                     if p.exists() {
@@ -55,24 +60,68 @@ impl SteamDetector {
             }
         }
 
-        // 4. Fallback a rutas estándar en Windows
-        let fallbacks = [
-            r"C:\Program Files (x86)\Steam",
-            r"C:\Program Files\Steam",
-            r"D:\Steam",
-            r"D:\SteamLibrary",
-            r"E:\Steam",
-            r"E:\SteamLibrary",
-        ];
+        Self::known_steam_paths()
+            .into_iter()
+            .find(|p| p.join("steamapps").is_dir())
+    }
 
-        for fb in fallbacks {
-            let p = PathBuf::from(fb);
-            if p.exists() {
-                return Some(p);
+    pub fn known_steam_paths() -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        #[cfg(windows)]
+        {
+            for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+                if let Some(base) = std::env::var_os(var) {
+                    paths.push(PathBuf::from(base).join("Steam"));
+                }
+            }
+            paths.extend(
+                [
+                    r"C:\Program Files (x86)\Steam",
+                    r"C:\Program Files\Steam",
+                    r"D:\Steam",
+                    r"D:\SteamLibrary",
+                    r"E:\Steam",
+                    r"E:\SteamLibrary",
+                ]
+                .map(PathBuf::from),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                paths.extend([
+                    home.join(".local/share/Steam"),
+                    home.join(".steam/steam"),
+                    home.join(".steam/root"),
+                    home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+                    home.join("snap/steam/common/.local/share/Steam"),
+                ]);
+            }
+            if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+                paths.insert(0, PathBuf::from(data).join("Steam"));
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join("Library/Application Support/Steam"));
+        }
+        paths
+    }
 
-        None
+    fn same_path(a: &Path, b: &Path) -> bool {
+        if let (Ok(a), Ok(b)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+            return a == b;
+        }
+        #[cfg(windows)]
+        {
+            a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        {
+            a == b
+        }
     }
 
     /// Lee `libraryfolders.vdf` para encontrar todas las bibliotecas de Steam en todos los discos
@@ -83,9 +132,9 @@ impl SteamDetector {
         if let Ok(content) = fs::read_to_string(&vdf_path) {
             let parsed_libs = Self::parse_library_folders_vdf(&content);
             for lib in parsed_libs {
-                let already_present = libraries.iter().any(|existing| {
-                    existing.to_string_lossy().eq_ignore_ascii_case(&lib.to_string_lossy())
-                });
+                let already_present = libraries
+                    .iter()
+                    .any(|existing| Self::same_path(existing, &lib));
                 if !already_present && lib.exists() {
                     libraries.push(lib);
                 }
@@ -98,82 +147,95 @@ impl SteamDetector {
     /// Parseador resiliente de `libraryfolders.vdf` (sin dependencias externas frágiles)
     pub fn parse_library_folders_vdf(content: &str) -> Vec<PathBuf> {
         let mut libraries = Vec::new();
-
-        for line in content.lines() {
-            let trimmed = line.trim();
-            // Formato moderno: "path" "D:\\SteamLibrary" o antiguo: "1" "D:\\SteamLibrary"
-            if trimmed.contains('"') && (trimmed.contains(":\\") || trimmed.contains(":/")) {
-                let parts: Vec<&str> = trimmed
-                    .split('"')
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-
-                if let Some(path_str) = parts.iter().find(|s| s.contains(":\\") || s.contains(":/")) {
-                    let sanitized = path_str.replace("\\\\", "\\").replace('/', "\\");
-                    let p = PathBuf::from(sanitized);
-                    if !libraries.iter().any(|existing: &PathBuf| existing.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
-                        libraries.push(p);
-                    }
+        for (depth, key, value) in Self::vdf_pairs(content) {
+            if (depth == 2 && key.eq_ignore_ascii_case("path"))
+                || (depth == 1 && key.parse::<u32>().is_ok())
+            {
+                let path = PathBuf::from(value);
+                if !libraries.contains(&path) {
+                    libraries.push(path);
                 }
             }
         }
-
         libraries
     }
 
-    /// Parseador de archivos `appmanifest_<appid>.acf`
+    // Tokenize KeyValues, preserving spaces, escaped quotes and Unix separators.
+    // Only pairs at the relevant depth count, so nested depot names cannot override a game.
+    fn vdf_pairs(content: &str) -> Vec<(usize, String, String)> {
+        let token = regex::Regex::new(r#"(?m)//[^\n]*|"(?:\\.|[^"\\])*"|[{}]"#).unwrap();
+        let mut pairs = Vec::new();
+        let mut depth = 0usize;
+        let mut key = None;
+        for found in token.find_iter(content.trim_start_matches('\u{feff}')) {
+            match found.as_str() {
+                "{" => {
+                    depth += 1;
+                    key = None;
+                }
+                "}" => {
+                    depth = depth.saturating_sub(1);
+                    key = None;
+                }
+                text if text.starts_with('"') => {
+                    let mut decoded = String::new();
+                    let mut chars = text[1..text.len() - 1].chars().peekable();
+                    while let Some(c) = chars.next() {
+                        if c == '\\' && matches!(chars.peek(), Some('\\' | '"')) {
+                            decoded.push(chars.next().unwrap());
+                        } else {
+                            decoded.push(c);
+                        }
+                    }
+                    if let Some(k) = key.take() {
+                        pairs.push((depth, k, decoded));
+                    } else {
+                        key = Some(decoded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        pairs
+    }
+
     pub fn parse_app_manifest(content: &str) -> Option<(u64, String, String)> {
-        let mut app_id = 0u64;
+        let mut app_id = 0;
         let mut name = String::new();
         let mut install_dir = String::new();
-
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with('"') {
+        for (depth, key, value) in Self::vdf_pairs(content) {
+            if depth != 1 {
                 continue;
             }
-
-            let parts: Vec<&str> = trimmed
-                .split('"')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-
-            if parts.len() >= 2 {
-                let key = parts[0].to_lowercase();
-                let val = parts[1].to_string();
-
-                match key.as_str() {
-                    "appid" => {
-                        app_id = val.parse::<u64>().unwrap_or(0);
-                    }
-                    "name" => {
-                        name = val;
-                    }
-                    "installdir" => {
-                        install_dir = val;
-                    }
-                    _ => {}
-                }
+            match key.to_ascii_lowercase().as_str() {
+                "appid" => app_id = value.parse().unwrap_or(0),
+                "name" => name = value,
+                "installdir" => install_dir = value,
+                _ => {}
             }
         }
-
-        if app_id > 0 && !install_dir.is_empty() {
-            Some((app_id, name, install_dir))
-        } else {
-            None
+        // An install directory must be a single folder inside steamapps/common.
+        let dir = super::storage::relative_path(&install_dir).ok()?;
+        if app_id == 0 || dir.components().count() != 1 {
+            return None;
         }
+        Some((app_id, name, install_dir))
     }
 
     /// Busca si existe una imagen de cabecera o portada en el caché local de Steam para un AppID
     pub fn get_local_steam_image(steam_root: &Path, app_id: u64) -> Option<PathBuf> {
-        let app_cache = steam_root.join("appcache").join("librarycache").join(app_id.to_string());
+        let app_cache = steam_root
+            .join("appcache")
+            .join("librarycache")
+            .join(app_id.to_string());
         let candidates = [
             app_cache.join("header.jpg"),
             app_cache.join("library_600x900.jpg"),
             app_cache.join("library_hero.jpg"),
-            steam_root.join("appcache").join("librarycache").join(format!("{}_header.jpg", app_id)),
+            steam_root
+                .join("appcache")
+                .join("librarycache")
+                .join(format!("{}_header.jpg", app_id)),
         ];
         for c in &candidates {
             if c.exists() {
@@ -185,14 +247,24 @@ impl SteamDetector {
 
     /// Escanea todas las bibliotecas de Steam en el equipo y detecta los juegos instalados sin duplicados
     pub fn scan_steam_games() -> Vec<SteamGameDetected> {
+        let mut roots = Self::known_steam_paths();
+        if let Some(root) = Self::get_steam_install_path() {
+            roots.insert(0, root);
+        }
+        Self::scan_roots(&roots)
+    }
+
+    pub fn scan_roots(roots: &[PathBuf]) -> Vec<SteamGameDetected> {
         let mut found_games = Vec::new();
-        let steam_root = match Self::get_steam_install_path() {
-            Some(r) => r,
-            None => return found_games,
-        };
-
-        let libraries = Self::get_all_steam_libraries(&steam_root);
-
+        let mut libraries: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            for lib in Self::get_all_steam_libraries(root) {
+                if !libraries.iter().any(|p| Self::same_path(p, &lib)) {
+                    libraries.push(lib);
+                }
+            }
+        }
+        let steam_root = roots.first().cloned().unwrap_or_default();
         for lib in libraries {
             let steamapps = lib.join("steamapps");
             if !steamapps.exists() {
@@ -207,16 +279,33 @@ impl SteamDetector {
                 let path = entry.path();
                 if path.is_file() {
                     if let Some(ext) = path.extension() {
-                        if ext.to_string_lossy().eq_ignore_ascii_case("acf") {
+                        if ext.to_string_lossy().eq_ignore_ascii_case("acf")
+                            && path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .starts_with("appmanifest_")
+                        {
                             if let Ok(content) = fs::read_to_string(path) {
-                                if let Some((app_id, name, install_dir)) = Self::parse_app_manifest(&content) {
-                                    let game_full_path = steamapps.join("common").join(&install_dir);
-                                    let exists = game_full_path.exists();
+                                if let Some((app_id, name, install_dir)) =
+                                    Self::parse_app_manifest(&content)
+                                {
+                                    let game_full_path =
+                                        steamapps.join("common").join(&install_dir);
+                                    let exists = game_full_path.is_dir();
+                                    if !exists {
+                                        continue;
+                                    }
 
                                     // Deduplicar para evitar que la misma biblioteca en minúsculas/mayúsculas duplique el juego
-                                    let already_exists = found_games.iter().any(|g: &SteamGameDetected| {
-                                        g.app_id == app_id || g.path.eq_ignore_ascii_case(&game_full_path.to_string_lossy())
-                                    });
+                                    let already_exists =
+                                        found_games.iter().any(|g: &SteamGameDetected| {
+                                            g.app_id == app_id
+                                                || Self::same_path(
+                                                    Path::new(&g.path),
+                                                    &game_full_path,
+                                                )
+                                        });
 
                                     if !already_exists {
                                         // Mapear con perfiles nativos conocidos
@@ -225,7 +314,7 @@ impl SteamDetector {
                                             1113560 => Some("nier_replicant".to_string()),
                                             2358720 => Some("black_myth_wukong".to_string()),
                                             1245620 => Some("elden_ring".to_string()),
-                                            1030300 | 1936180 => Some("silksong".to_string()),
+                                            1030300 => Some("silksong".to_string()),
                                             367520 => Some("hollow_knight".to_string()),
                                             292030 => Some("witcher_3".to_string()),
                                             19680 => Some("alice_madness_returns".to_string()),

@@ -25,9 +25,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [showConfirmReset, setShowConfirmReset] = useState(false);
 
   return (
-    <header className="h-16 border-b border-white/5 bg-[var(--bg-secondary)]/80 backdrop-blur-md px-6 flex items-center justify-between gap-4 z-20 shrink-0">
+    <header className="min-h-16 border-b border-white/5 bg-[var(--bg-secondary)]/80 backdrop-blur-md px-4 py-3 flex flex-wrap items-center justify-between gap-3 z-20 shrink-0">
       {/* Search Bar */}
-      <div className="relative flex-1 max-w-md">
+      <div className="relative min-w-0 flex-1 basis-48 max-w-md">
         <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
@@ -39,7 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Action Buttons */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
         {/* Game Status Pill */}
         {gameState?.is_game_running && (
           <div className="px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-2">

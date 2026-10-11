@@ -2,36 +2,47 @@ pub mod commands;
 pub mod engine;
 pub mod error;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::commands::*;
 use crate::engine::watcher::ModWatcher;
 
-fn resolve_app_base_dir() -> PathBuf {
-    // Estándar oficial de Windows: %APPDATA%\ModControlerPro
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let appdata_dir = PathBuf::from(appdata).join("ModControlerPro");
-        let _ = std::fs::create_dir_all(&appdata_dir);
-        let _ = std::fs::create_dir_all(appdata_dir.join("library"));
-        let _ = std::fs::create_dir_all(appdata_dir.join("cache"));
-        appdata_dir
-    } else {
-        let fallback_dir = std::env::temp_dir().join("ModControlerPro");
-        let _ = std::fs::create_dir_all(&fallback_dir);
-        fallback_dir
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let base_dir = resolve_app_base_dir();
-    let app_state = Arc::new(AppState::new(base_dir));
-
+    #[cfg(target_os = "linux")]
+    let hyprland = crate::engine::platform::is_hyprland(
+        &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+        &std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default(),
+    );
+    // Verified on Hyprland: the DMABUF compositor stalls while the page continues loading.
+    // Apply before GTK/runtime threads start, and respect an explicit user override.
+    #[cfg(target_os = "linux")]
+    if hyprland && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    if hyprland {
+        // Configure before GTK creates the window, avoiding a second decoration/size negotiation.
+        for window in &mut context.config_mut().app.windows {
+            window.decorations = false;
+            window.min_width = Some(520.0);
+            window.min_height = Some(360.0);
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(app_state.clone())
         .setup(move |app| {
+            use tauri::Manager;
+            let base_dir = crate::engine::platform::app_data_dir()?;
+            let app_state =
+                tauri::async_runtime::block_on(tauri::async_runtime::spawn_blocking(move || {
+                    std::fs::create_dir_all(base_dir.join("library"))?;
+                    std::fs::create_dir_all(base_dir.join("cache"))?;
+                    Ok::<_, std::io::Error>(Arc::new(AppState::new(base_dir)))
+                }))??;
+            app.manage(app_state.clone());
             let handle = app.handle().clone();
             let profiles = app_state.profiles.lock().map_err(|e| e.to_string())?;
             let watcher = ModWatcher::spawn_watcher(handle, ModWatcher::paths(&profiles));
@@ -40,6 +51,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_games,
+            get_platform,
+            get_graphics_mode,
+            import_windows_library,
+            save_vortex_path,
             get_catalog,
             get_game_state,
             analyze_archive,
@@ -80,6 +95,6 @@ pub fn run() {
             repair_orphaned_mods,
             repair_single_mod,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

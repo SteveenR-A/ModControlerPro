@@ -106,6 +106,24 @@ impl Extractor {
         dest_dir: &Path,
         mappings: &[FileMapping],
     ) -> Result<Vec<PathBuf>, AppError> {
+        Self::extract_with_paths(archive_path, dest_dir, mappings, false)
+    }
+
+    /// Repair an existing catalog without flattening its stored variant/shader paths.
+    pub fn extract_archive_preserving_paths(
+        archive_path: &Path,
+        dest_dir: &Path,
+        mappings: &[FileMapping],
+    ) -> Result<Vec<PathBuf>, AppError> {
+        Self::extract_with_paths(archive_path, dest_dir, mappings, true)
+    }
+
+    fn extract_with_paths(
+        archive_path: &Path,
+        dest_dir: &Path,
+        mappings: &[FileMapping],
+        preserve_paths: bool,
+    ) -> Result<Vec<PathBuf>, AppError> {
         if mappings.is_empty() {
             return Err(AppError::Archive("No hay archivos seleccionados".into()));
         }
@@ -132,7 +150,9 @@ impl Extractor {
                     .target_relative_path
                     .to_lowercase()
                     .starts_with("reshade-shaders/");
-            let relative = if duplicate {
+            let relative = if preserve_paths {
+                &mapping.target_relative_path
+            } else if duplicate {
                 &mapping.internal_path
             } else if structured {
                 &mapping.target_relative_path

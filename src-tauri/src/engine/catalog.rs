@@ -48,6 +48,32 @@ pub struct GameCatalog {
     pub categories: HashMap<String, HashMap<String, ModItem>>,
 }
 
+impl ModItem {
+    /// The extracted file list is authoritative. Component/variant lists can contain
+    /// basenames relative to their own folder, rather than paths from the mod root.
+    pub fn library_files(&self) -> impl Iterator<Item = &String> {
+        self.files.iter().filter(|file| {
+            let normalized = file.replace('\\', "/");
+            !normalized
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_lowercase()
+                .starts_with("preview.")
+        })
+    }
+
+    pub fn has_library_files(&self, directory: &Path) -> bool {
+        directory.is_dir()
+            && self.library_files().next().is_some()
+            && self.library_files().all(|file| {
+                super::storage::checked_join(directory, file)
+                    .map(|path| path.is_file())
+                    .unwrap_or(false)
+            })
+    }
+}
+
 impl GameCatalog {
     pub fn load_or_create(catalog_path: &Path) -> Result<Self, crate::error::AppError> {
         let content = match fs::read_to_string(catalog_path) {
@@ -257,14 +283,18 @@ impl GameCatalog {
                     }
                 }
 
-                item.is_orphaned = !p.exists();
+                item.is_orphaned = !item.has_library_files(&p);
                 if !item.is_orphaned {
                     let calculated = Self::calculate_dir_size(&p);
                     if calculated > 0 {
                         item.size_bytes = calculated;
                     }
                 }
-                if item.preview_image.is_none() {
+                if item
+                    .preview_image
+                    .as_ref()
+                    .is_none_or(|image| !Path::new(image).is_file())
+                {
                     item.preview_image = Self::detect_preview_image(&p);
                 }
             }

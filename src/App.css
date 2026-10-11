@@ -226,3 +226,13 @@ body {
 .animate-fade-in {
   animation: fadeIn 0.2s ease-out forwards;
 }
+
+/* Avoid repainting blurred layers on every scroll frame when WebKit uses CPU rendering. */
+body[data-graphics="compatible"] [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+body[data-graphics="compatible"] .animate-pulse,
+body[data-graphics="compatible"] .animate-ping {
+  animation: none;
+}

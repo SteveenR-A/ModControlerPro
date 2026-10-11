@@ -781,6 +781,15 @@ pub async fn launch_game(
 
         let game_dir = profile.get_active_game_dir();
 
+        #[cfg(target_os = "linux")]
+        if let Some(app_id) = profile.steam_app_id {
+            crate::engine::platform::launch_steam(app_id)?;
+            return Ok(format!(
+                "Iniciando {} vía Steam (Proton si está configurado)",
+                profile.name
+            ));
+        }
+
         // 1. Direct executable if configured
         if let Some(exe_path) = &profile.direct_executable {
             let p = if Path::new(exe_path).is_absolute() {
@@ -799,10 +808,7 @@ pub async fn launch_game(
 
         // 2. Steam App ID
         if let Some(app_id) = profile.steam_app_id {
-            let url = format!("steam://rungameid/{}", app_id);
-            Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", &url])
-                .spawn()
+            crate::engine::platform::launch_steam(app_id)
                 .map_err(|e| AppError::Custom(format!("Error iniciando vía Steam: {}", e)))?;
             return Ok(format!(
                 "Iniciando {} vía Steam (AppID: {})...",
@@ -1012,6 +1018,11 @@ pub async fn save_game_path(
             .map_err(|e| AppError::Custom(e.to_string()))?;
         let mut profiles = guard.clone();
         if let Some(p) = profiles.iter_mut().find(|p| p.id == game_id) {
+            if new_path.trim().is_empty() || !Path::new(&new_path).is_dir() {
+                return Err(AppError::NotFound(
+                    "Selecciona una carpeta de juego existente".into(),
+                ));
+            }
             p.game_path = new_path;
             p.update_installed_status();
 
@@ -1335,10 +1346,40 @@ pub async fn toggle_reshade_black_screen(
 }
 
 #[tauri::command]
-pub async fn detect_steam_games() -> Result<Vec<SteamGameDetected>, AppError> {
-    tokio::task::spawn_blocking(move || Ok(SteamDetector::scan_steam_games()))
-        .await
-        .map_err(|e| AppError::Custom(e.to_string()))?
+pub async fn detect_steam_games(
+    state: State<'_, Arc<AppState>>,
+    steam_path: Option<String>,
+) -> Result<Vec<SteamGameDetected>, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut games = if let Some(path) = steam_path {
+            let mut root = PathBuf::from(path);
+            if root.file_name().and_then(|n| n.to_str()) == Some("steamapps") {
+                root.pop();
+            }
+            if !root.join("steamapps").is_dir() {
+                return Err(AppError::NotFound(
+                    "Selecciona Steam o SteamLibrary (debe contener steamapps)".into(),
+                ));
+            }
+            SteamDetector::scan_roots(&[root])
+        } else {
+            SteamDetector::scan_steam_games()
+        };
+        let profiles = state
+            .profiles
+            .lock()
+            .map_err(|e| AppError::Custom(e.to_string()))?;
+        for game in &mut games {
+            game.matched_profile_id = profiles
+                .iter()
+                .find(|p| p.steam_app_id.map(u64::from) == Some(game.app_id))
+                .map(|p| p.id.clone());
+        }
+        Ok(games)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1684,9 +1725,25 @@ pub async fn remove_mod_preview_image(
 
         if let Some(ref img_path) = mod_item.preview_image {
             let p = PathBuf::from(img_path);
+            let mod_dir = Path::new(&mod_item.path);
+            let relative = p
+                .strip_prefix(mod_dir)
+                .map_err(|_| {
+                    AppError::OperationDenied(
+                        "La portada debe estar dentro de la carpeta del mod".into(),
+                    )
+                })?
+                .to_string_lossy()
+                .replace('\\', "/");
+            crate::engine::storage::checked_join(mod_dir, &relative)?;
             if p.exists() {
-                let _ = fs::remove_file(p);
+                fs::remove_file(&p)?;
             }
+            // Packaged images may also be listed among the archive's extracted files.
+            // Removing a cover must not make an otherwise complete mod orphaned.
+            mod_item
+                .files
+                .retain(|file| file.replace('\\', "/") != relative);
         }
 
         mod_item.preview_image = None;
@@ -1851,8 +1908,8 @@ pub async fn save_mod_preview_base64(
 pub async fn open_app_data_dir(state: State<'_, Arc<AppState>>) -> Result<String, AppError> {
     let dir = state.base_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = fs::create_dir_all(&dir);
-        let _ = Command::new("explorer").arg(&dir).spawn();
+        fs::create_dir_all(&dir)?;
+        crate::engine::platform::open_folder(&dir)?;
         Ok(dir.to_string_lossy().to_string())
     })
     .await
@@ -1918,4 +1975,72 @@ pub async fn repair_single_mod(
     })
     .await
     .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn import_windows_library(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+    source_dir: String,
+) -> Result<crate::engine::library_import::LibraryImportReport, AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let lock = state.catalog_lock(&game_id)?;
+        let _guard = lock.lock().map_err(|e| AppError::Custom(e.to_string()))?;
+        let profile = state
+            .get_profile(&game_id)
+            .ok_or_else(|| AppError::NotFound(game_id))?;
+        crate::engine::library_import::import_library(Path::new(&source_dir), &profile)
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn save_vortex_path(
+    state: State<'_, Arc<AppState>>,
+    game_id: String,
+    new_path: Option<String>,
+) -> Result<(), AppError> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(path) = &new_path {
+            if path.trim().is_empty() || !Path::new(path).is_dir() {
+                return Err(AppError::NotFound(
+                    "Selecciona una carpeta de descargas existente".into(),
+                ));
+            }
+        }
+        let mut guard = state
+            .profiles
+            .lock()
+            .map_err(|e| AppError::Custom(e.to_string()))?;
+        let mut profiles = guard.clone();
+        let profile = profiles
+            .iter_mut()
+            .find(|p| p.id == game_id)
+            .ok_or_else(|| AppError::NotFound(game_id))?;
+        profile.vortex_downloads = new_path;
+        save_profiles(&state.base_dir, &profiles)?;
+        *guard = profiles;
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Custom(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn get_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[tauri::command]
+pub fn get_graphics_mode() -> &'static str {
+    if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref() == Ok("1")
+        || std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref() == Ok("1")
+    {
+        "compatible"
+    } else {
+        "accelerated"
+    }
 }

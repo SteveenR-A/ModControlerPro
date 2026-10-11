@@ -44,7 +44,8 @@ impl GameProfile {
     }
 
     pub fn update_installed_status(&mut self) {
-        self.is_installed = PathBuf::from(&self.game_path).exists();
+        self.is_installed =
+            !self.game_path.trim().is_empty() && PathBuf::from(&self.game_path).is_dir();
     }
 }
 
@@ -62,6 +63,7 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     };
 
     let mut modified = false;
+    let detected = SteamDetector::scan_steam_games();
 
     // Asegurar que perfiles oficiales nuevos (como NieR Replicant) se incorporen si el usuario ya tenía profiles.json
     let default_profiles = get_default_profiles(base_data_dir);
@@ -72,20 +74,34 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
         }
     }
 
+    let profile_count = profiles.len();
+    profiles.retain(|p| {
+        super::storage::relative_path(&p.id)
+            .map(|id| id.components().count() == 1)
+            .unwrap_or(false)
+    });
+
+    modified |= profiles.len() != profile_count;
     for p in &mut profiles {
-        let p_lib = PathBuf::from(&p.library_path);
-        // Si library_path apunta al directorio de desarrollo / src-tauri o es relativa, normalizarla a AppData
-        if p.library_path.is_empty()
-            || p.library_path.contains("src-tauri")
-            || p.library_path.contains("Documentos\\MOD")
-            || !p_lib.is_absolute()
-        {
-            p.library_path = base_data_dir
-                .join("library")
-                .join(&p.id)
-                .to_string_lossy()
-                .to_string();
+        // Each profile always owns one library in the current user's persistent data directory.
+        let library = base_data_dir
+            .join("library")
+            .join(&p.id)
+            .to_string_lossy()
+            .to_string();
+        if p.library_path != library {
+            p.library_path = library;
             modified = true;
+        }
+        if (!Path::new(&p.game_path).is_dir() || p.game_path.is_empty()) && p.steam_app_id.is_some()
+        {
+            if let Some(game) = detected
+                .iter()
+                .find(|g| Some(g.app_id) == p.steam_app_id.map(u64::from))
+            {
+                p.game_path = game.path.clone();
+                modified = true;
+            }
         }
 
         // Auto-detectar o asignar carátula/banner oficial (localmente desde Steam o CDN)

@@ -34,6 +34,7 @@ interface ModCardProps {
   onRename: (newName: string) => void;
   onRepair?: () => void;
   onModUpdated?: () => void;
+  onError: (message: string) => void;
 }
 
 export const ModCard: React.FC<ModCardProps> = ({
@@ -46,6 +47,7 @@ export const ModCard: React.FC<ModCardProps> = ({
   onRename,
   onRepair,
   onModUpdated,
+  onError,
 }) => {
   const [showMenu, setShowMenu] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -83,11 +85,15 @@ export const ModCard: React.FC<ModCardProps> = ({
     }
   }, [isEditing]);
 
-  const handleCopyName = (e?: React.MouseEvent) => {
+  const handleCopyName = async (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    navigator.clipboard.writeText(mod.name);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(mod.name);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      onError(`No se pudo copiar el nombre: ${error}`);
+    }
   };
 
   // Cargar imagen de vista previa si existe
@@ -148,13 +154,30 @@ export const ModCard: React.FC<ModCardProps> = ({
     try {
       const selectedFile = await api.pickImageFile();
       if (selectedFile) {
-        await api.setModPreviewImage(gameId, mod.category, mod.name, selectedFile);
-        const url = await api.getModImageDataUrl(selectedFile);
+        const updated = await api.setModPreviewImage(gameId, mod.category, mod.name, selectedFile);
+        const url = updated.preview_image ? await api.getModImageDataUrl(updated.preview_image) : null;
         if (url) setImageDataUrl(url);
         if (onModUpdated) onModUpdated();
       }
     } catch (err) {
-      console.error("Error al asignar imagen de portada:", err);
+      onError(`No se pudo guardar la portada: ${err}`);
+    }
+  };
+
+  const savePreviewBlob = async (blob: Blob) => {
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error || new Error("No se pudo leer la imagen"));
+        reader.onabort = () => reject(new Error("Lectura de imagen cancelada"));
+        reader.readAsDataURL(blob);
+      });
+      await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
+      setImageDataUrl(base64);
+      onModUpdated?.();
+    } catch (error) {
+      onError(`No se pudo guardar la imagen del portapapeles: ${error}`);
     }
   };
 
@@ -167,20 +190,13 @@ export const ModCard: React.FC<ModCardProps> = ({
         const imageType = item.types.find((t) => t.startsWith("image/"));
         if (imageType) {
           const blob = await item.getType(imageType);
-          const reader = new FileReader();
-          reader.onload = async () => {
-            const base64 = reader.result as string;
-            setImageDataUrl(base64);
-            await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
-            if (onModUpdated) onModUpdated();
-          };
-          reader.readAsDataURL(blob);
+          await savePreviewBlob(blob);
           return;
         }
       }
       alert("No se encontró ninguna imagen en el portapapeles. Copia una imagen o toma una captura con Win+Shift+S y vuelve a intentar.");
     } catch (err) {
-      console.error("Error leyendo imagen del portapapeles:", err);
+      onError(`No se pudo leer el portapapeles: ${err}`);
     }
   };
 
@@ -193,14 +209,7 @@ export const ModCard: React.FC<ModCardProps> = ({
         e.preventDefault();
         const blob = items[i].getAsFile();
         if (blob) {
-          const reader = new FileReader();
-          reader.onload = async () => {
-            const base64 = reader.result as string;
-            setImageDataUrl(base64);
-            await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
-            if (onModUpdated) onModUpdated();
-          };
-          reader.readAsDataURL(blob);
+          void savePreviewBlob(blob);
           return;
         }
       }
@@ -214,7 +223,7 @@ export const ModCard: React.FC<ModCardProps> = ({
       setImageDataUrl(null);
       if (onModUpdated) onModUpdated();
     } catch (err) {
-      console.error("Error al remover imagen:", err);
+      onError(`No se pudo quitar la portada: ${err}`);
     }
   };
 
@@ -225,7 +234,7 @@ export const ModCard: React.FC<ModCardProps> = ({
       await api.toggleModComponent(gameId, mod.category, mod.name, componentId);
       if (onModUpdated) onModUpdated();
     } catch (err) {
-      console.error("Error al alternar componente:", err);
+      onError(`No se pudo alternar el componente: ${err}`);
     } finally {
       setIsUpdatingComponent(null);
     }
@@ -239,7 +248,7 @@ export const ModCard: React.FC<ModCardProps> = ({
       await api.setModVariant(gameId, mod.category, mod.name, variantId);
       if (onModUpdated) onModUpdated();
     } catch (err) {
-      console.error("Error al cambiar variante:", err);
+      onError(`No se pudo cambiar la variante: ${err}`);
     } finally {
       setIsUpdatingVariant(false);
     }
@@ -290,6 +299,8 @@ export const ModCard: React.FC<ModCardProps> = ({
             <img
               src={imageDataUrl}
               alt={mod.name}
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
             />
             <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/cover:opacity-100 transition-opacity flex items-center justify-center">

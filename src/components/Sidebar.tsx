@@ -101,7 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-64 h-screen bg-[var(--bg-secondary)] border-r border-white/5 flex flex-col justify-between select-none shrink-0">
+    <aside className="w-52 lg:w-64 h-full bg-[var(--bg-secondary)] border-r border-white/5 flex flex-col justify-between select-none shrink-0">
       <div>
         {/* Header / Brand */}
         <div className="p-4 border-b border-white/5 flex items-center gap-3">
