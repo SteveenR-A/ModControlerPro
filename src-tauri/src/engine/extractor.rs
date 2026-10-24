@@ -54,7 +54,7 @@ impl Extractor {
             let mut entries = Vec::new();
             for i in 0..archive.len() {
                 let entry = archive.by_index(i)?;
-                entries.push(entry.name().to_string());
+                entries.push(entry.name()?.into_owned());
             }
             return Ok(entries);
         }
@@ -186,22 +186,18 @@ impl Extractor {
         if ext == "zip" {
             let mut archive = zip::ZipArchive::new(File::open(archive_path)?)?;
             for (mapping, staged, _) in &outputs {
-                let index = (0..archive.len())
-                    .find(|i| {
-                        archive
-                            .by_index(*i)
-                            .map(|e| {
-                                e.name().replace('\\', "/")
-                                    == mapping.internal_path.replace('\\', "/")
-                            })
-                            .unwrap_or(false)
-                    })
-                    .ok_or_else(|| {
-                        AppError::Archive(format!(
-                            "Entrada no encontrada: {}",
-                            mapping.internal_path
-                        ))
-                    })?;
+                let mut index = None;
+                for i in 0..archive.len() {
+                    let entry = archive.by_index(i)?;
+                    if entry.name()?.replace('\\', "/") == mapping.internal_path.replace('\\', "/")
+                    {
+                        index = Some(i);
+                        break;
+                    }
+                }
+                let index = index.ok_or_else(|| {
+                    AppError::Archive(format!("Entrada no encontrada: {}", mapping.internal_path))
+                })?;
                 let mut entry = archive.by_index(index)?;
                 fs::create_dir_all(staged.parent().unwrap())?;
                 std::io::copy(&mut entry, &mut File::create(staged)?)?;

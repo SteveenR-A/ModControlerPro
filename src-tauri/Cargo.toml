@@ -29,8 +29,8 @@ tempfile = "3.10"
 walkdir = "2.5"
 md-5 = "0.10"
 regex = "1.10"
-zip = { version = "2.1", default-features = false, features = ["deflate", "time"] }
-sevenz-rust = "0.6"
+zip = { version = "9.0.0", default-features = false, features = ["deflate", "time"] }
+sevenz-rust = { package = "sevenz-rust2", version = "0.24.1" }
 sysinfo = "0.31"
 rfd = "0.17.2"
 
@@ -49,3 +49,10 @@ opt-level = 0
 debug = 2
 codegen-units = 256
 strip = false
+
+# GTK 3 needs glib 0.18; retain the upstream VariantStrIter security backport.
+[patch.crates-io]
+glib = { path = "../vendor/glib" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+glib = "0.18"
