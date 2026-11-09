@@ -56,12 +56,23 @@ Consulta la [guía de uso y recuperación de bibliotecas](docs/GUIA_DE_USO.md) p
 - **Detección Automática:** Carga automáticamente las capturas y portadas empaquetadas en las carpetas de mods.
 - **Asignación con 1 Clic:** Selecciona capturas desde el explorador de Windows 11 o el menú contextual.
 - **Pegado Rápido de Portapapeles (`Ctrl + V`):** Toma una captura con `Win + Shift + S` o copia una imagen del navegador y pégala directamente sobre la tarjeta del mod.
-- Las portadas asignadas se guardan dentro de la carpeta del mod; los fallos al guardarlas o leer el portapapeles se muestran en la interfaz.
+- Las portadas asignadas se validan y convierten a PNG en Rust antes de guardarse atómicamente como `preview.png`. Se aceptan PNG, JPEG, WebP, GIF (primer fotograma) y BMP, con un máximo de 20 MiB, 8192 píxeles por lado y reducción hasta 1920 píxeles sin ampliar imágenes pequeñas.
+- El botón de pegado lee el portapapeles nativo desde Rust, con soporte para Windows, X11 y Wayland. `Ctrl+V` también admite la imagen entregada por el escritorio; su validación y conversión se realizan en Rust.
+- Si una portada no puede leerse o mostrarse, la tarjeta ofrece **Reintentar** y **Cambiar portada**. Quitarla se conserva al recargar, incluso si el mod contiene otra captura. La detección automática prioriza `preview.*` y reconoce `cover`, `thumbnail` y `screenshot`; no elige texturas arbitrarias.
 
 ### 📋 9. Texto Seleccionable y Copiado Instantáneo
 - Permite seleccionar el nombre del mod con el cursor o copiarlo al portapapeles con 1 clic con confirmación visual en verde.
 
 ---
+
+## Diagnóstico, selección y recuperación
+
+- **Biblioteca:** estados separados para carga, fallo y biblioteca vacía; un fallo del escaneo de mods externos no oculta el catálogo cargado correctamente. Los filtros permiten ver activos, incompletos o mods sin portada; el orden puede cambiarse a fecha o tamaño.
+- **Selección y conjuntos:** selecciona varios mods, guarda su selección con un nombre por juego y vuelve a cargarla después. Los conjuntos guardan qué mods seleccionar; las variantes y componentes conservan su configuración actual. Cargar un conjunto no activa nada por sí solo.
+- **Revisión de activación:** muestra archivos nuevos, reemplazos, retiradas y conflictos antes de confirmar. Una selección no puede desplegar destinos repetidos ni dos mods de la misma ranura. Las operaciones se aplican en orden, se detienen al primer fallo e informan cuántas terminaron; los mods ya procesados no se revierten como un conjunto.
+- **Configuración → Diagnosticar juego:** comprueba la ruta, lectura de la instalación, escritura de la biblioteca, catálogo, archivos faltantes, portadas y mods externos. Los resultados incluyen accesos a reparación y recuperación.
+- **Copias de seguridad:** cada cambio de catálogo o perfiles conserva la versión anterior (hasta 10 por archivo). Puedes restaurarla desde Configuración. Se recuperan metadatos y configuración; estas copias no contienen los archivos de los mods ni del juego. El catálogo vuelve a contrastarse con los archivos reales.
+- **Historial:** conserva las últimas 200 notificaciones de operaciones y errores, filtradas por juego, con copia de detalles. Un fallo del watcher se muestra en la interfaz junto a la actualización manual.
 
 ## 🏗️ Arquitectura Técnica
 
@@ -173,19 +184,18 @@ npm run build
 npm test
 ```
 
-Las pruebas del backend cubren detección, instalación y reseteo, adopción, Steam, importación de bibliotecas y reparación. Los casos de reparación e importación usan directorios temporales; no deben operar sobre bibliotecas personales ni instalaciones reales. Las cuatro pruebas de `GameDataRequests` verifican el cambio de juego, la prioridad de la respuesta más reciente y el descarte de errores antiguos.
+Las pruebas del backend cubren detección, instalación y reseteo, adopción, Steam, importación de bibliotecas, reparación, imágenes reales en cinco formatos, rechazo de datos dañados, recuperación de copias, aislamiento de conjuntos y revisión de conflictos. Se usan directorios temporales; no se instalan mods en juegos personales.
 
-En la revisión del **10 de octubre de 2026** pasaron **56 pruebas de Rust en Linux**, las **4 pruebas asíncronas del frontend** y la compilación `npm run build`. Para ejecutar Rust sin acceso a la red, con las dependencias ya descargadas, añade `--offline`. Para ver cada caso del frontend en Node 26 se utilizó además `node --test --test-isolation=none tests/gameDataRequests.test.ts`.
+`npm test` ejecuta los casos asíncronos y las pruebas de carga parcial, filtros y ordenación. Para probar la interfaz con comandos Tauri simulados y datos ficticios:
 
-La validación automática no sustituye la comprobación manual de los diálogos nativos, el portapapeles y el funcionamiento con juegos reales en Windows. El workflow de Windows ejecuta build y pruebas antes de generar el instalador; su resultado debe comprobarse en GitHub Actions.
+```bash
+npx playwright install chromium
+npm run test:ui
+```
 
----
+Playwright inicia un servidor local en `127.0.0.1:1422`, verifica carga/error, portadas, conjuntos, conflictos y recuperación. Estas pruebas comprueban la interfaz y su contrato con los comandos; las pruebas Rust comprueban el almacenamiento y los archivos. Los diálogos nativos, el portapapeles real y la ejecución de juegos requieren comprobación manual en Windows y Linux. En Linux se prueban solo los tests habilitados para esa plataforma.
 
-## Retención de archivos de GitHub Actions
-
-El workflow `release.yml` revisa cada hora los cachés de npm/Rust y elimina los que cumplen 24 horas desde su creación. La ejecución programada solo limpia cachés, sin compilar ni publicar un release. Los instaladores publicados en GitHub Releases se conservan. La eliminación ocurre en la siguiente revisión y puede demorarse si GitHub retrasa el trabajo programado.
-
-Esta política se activa al publicar el workflow en la rama predeterminada del repositorio. Actualmente no se suben artefactos temporales con `actions/upload-artifact`; si se añaden esos pasos, deben usar `retention-days: 1`.
+El workflow `validate.yml` ejecuta compilación y pruebas en Linux y Windows en cada PR y en los pushes a `master`/`main`; Linux también ejecuta las pruebas de interfaz. Este workflow no publica releases. `release.yml` conserva la generación del instalador Windows. Los resultados de Windows y de CI deben comprobarse en GitHub Actions después de publicar los cambios.
 
 ---
 
