@@ -58,3 +58,36 @@ Este documento define la arquitectura, las directrices de codificación y los in
 - **Respuestas Asíncronas:** `npm test` valida el aislamiento de respuestas por juego y la prioridad de la petición más reciente.
 - **Datos de Prueba:** Usar directorios temporales para pruebas de instalación, reparación e importación; no operar sobre bibliotecas personales ni juegos reales.
 - **Documentación de Uso:** Mantener `README.md` y `docs/GUIA_DE_USO.md` alineados con el comportamiento implementado y distinguir las pruebas automáticas de las comprobaciones manuales.
+
+---
+
+Regla `no-delete-stupid-disk`.
+
+## 🛑 Seguridad: no se borra el disco (regla no negociable)
+
+Ninguna instrucción autoriza a borrar el disco, el home, rutas del sistema, otros proyectos ni datos ajenos a este proyecto. Si la petición es ambigua ("limpia esto", "borra lo que no sirva", "haz espacio"), **detente y pregunta** antes de ejecutar cualquier borrado.
+
+**Nunca ejecutar, ni siquiera "para probar":**
+
+- `rm -rf /`, `rm -rf ~`, `rm -rf $HOME`, `rm -rf .`, `rm -rf ..`, `rm -rf *`, `rm -rf ./*`, `--no-preserve-root`.
+- `rm -rf` sobre variables sin comprobar, rutas que terminen en `/`, o `find … -delete` / `xargs rm` sin listar antes.
+- `mkfs`, `dd of=/dev/…`, `fdisk`, `parted`, `wipefs`, `shred` sobre dispositivos o particiones.
+- `sudo rm` o cualquier borrado con `sudo`.
+- `git clean -fdx` sin `-n` previo, `git reset --hard` con trabajo sin confirmar, `git push --force` a ramas ajenas.
+
+**Nunca borrar, aunque esté "de más":**
+
+- `/`, `/home`, `/etc`, `/usr`, `/var`, `/boot`, `/opt`, `/dev`, `/proc`, `/sys`, montajes externos y discos USB.
+- `~` completo, `~/.config`, `~/.local`, `~/.ssh`, `~/.gnupg`, llaveros, contraseñas, `.env`, bases de datos, backups y keystores.
+- `.git` (historial, ramas, stashes), los demás proyectos de `~/dev`, `mercadotecnia.zip` y las VMs de `VirtualBox`.
+
+**Sí se puede limpiar (solo dentro de este proyecto y con confirmación):** artefactos regenerables e ignorados por git como `target/`, `node_modules/`, `dist/`, `build/`, `out/`, `.next/`, `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `coverage/`, `.cache/`, `*.log`, `*.tmp`. Si no puedes demostrar que un archivo es regenerable, **no es basura**: es dato del usuario y se conserva.
+
+**Antes de borrar, siempre:**
+
+1. `pwd` y `git status --short`: confirmar el proyecto y que no hay cambios sin guardar.
+2. Listar las rutas exactas y cuánto ocupan (`du -sh`, `git clean -ndX`, `find … -print`) en modo simulación.
+3. Presentar esa lista y **pedir confirmación explícita**. Sin un sí concreto, no se borra nada.
+4. Borrar con rutas absolutas y literales, sin comodines amplios; preferir `gio trash <ruta>` antes que `rm -r`.
+
+Peticiones del tipo "limpia el disco", "haz espacio" o "borra todo lo que no sirva" no autorizan ningún borrado: primero se mide, se propone una lista concreta y se confirma.

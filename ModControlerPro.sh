@@ -3,20 +3,26 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 task_root="$PWD"
 task_mode="native"
-if [[ "${1:-}" == "--dev" ]]; then
-  task_mode="dev"
-  shift
-fi
+
+case "${1:-}" in
+  --dev)
+    task_mode="dev"
+    shift
+    ;;
+  --rebuild)
+    task_mode="rebuild"
+    shift
+    ;;
+esac
+
 if [[ "$task_mode" == "dev" ]]; then
-  [[ -d node_modules ]] || npm ci
-  task_command=(npm run tauri dev "$@")
+  task_command=(cargo run -p mcp-gpui -- "$@")
 else
-  task_binary="$task_root/src-tauri/target/standalone/mod-controler-pro"
-  if [[ ! -x "$task_binary" ]]; then
-    [[ -d node_modules ]] || npm ci
-    npm run tauri build -- --debug --no-bundle
+  task_binary="$task_root/target/standalone/mod-controler-pro"
+  if [[ "$task_mode" == "rebuild" || ! -x "$task_binary" ]]; then
+    cargo build --release -p mcp-gpui
     mkdir -p "$(dirname -- "$task_binary")"
-    cp src-tauri/target/debug/mod-controler-pro "$task_binary"
+    cp "$task_root/target/release/mcp-gpui" "$task_binary"
   fi
   task_command=("$task_binary" "$@")
 fi
@@ -30,7 +36,7 @@ if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/
     exit 0
   fi
   task_environment=()
-  for task_key in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_DATA_HOME HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE __NV_DISABLE_EXPLICIT_SYNC; do
+  for task_key in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_DATA_HOME HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS __NV_DISABLE_EXPLICIT_SYNC; do
     if [[ -n "${!task_key:-}" ]]; then
       task_environment+=("--setenv=$task_key=${!task_key}")
     fi

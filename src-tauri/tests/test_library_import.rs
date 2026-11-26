@@ -45,6 +45,9 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf, GameProfile) {
             files: vec!["variant/pl000d.dtt".into()],
         }],
         active_variant_id: Some("variant".into()),
+        imported_at: 0,
+        preview_hidden: false,
+        preview_revision: 0,
         ..Default::default()
     });
     catalog.save(&library.join("catalog.json")).unwrap();

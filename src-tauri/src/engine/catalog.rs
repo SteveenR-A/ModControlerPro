@@ -41,6 +41,12 @@ pub struct ModItem {
     pub variants: Vec<ModVariant>,
     #[serde(default)]
     pub active_variant_id: Option<String>,
+    #[serde(default)]
+    pub imported_at: u64,
+    #[serde(default)]
+    pub preview_hidden: bool,
+    #[serde(default)]
+    pub preview_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -88,7 +94,7 @@ impl GameCatalog {
             let mut cat: Self = serde_json::from_value(value)?;
             for mods in cat.categories.values_mut() {
                 for item in mods.values_mut() {
-                    if item.preview_image.is_none() {
+                    if item.preview_image.is_none() && !item.preview_hidden {
                         item.preview_image = Self::detect_preview_image(Path::new(&item.path));
                     }
                 }
@@ -168,6 +174,9 @@ impl GameCatalog {
                         components: Vec::new(),
                         variants: Vec::new(),
                         active_variant_id: None,
+                        imported_at: 0,
+                        preview_hidden: false,
+                        preview_revision: 0,
                     },
                 );
             }
@@ -180,27 +189,44 @@ impl GameCatalog {
         if !mod_dir.exists() || !mod_dir.is_dir() {
             return None;
         }
-        if let Ok(entries) = fs::read_dir(mod_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    let ext = p
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_lowercase();
-                    if ext == "png"
-                        || ext == "jpg"
-                        || ext == "jpeg"
-                        || ext == "webp"
-                        || ext == "bmp"
-                    {
-                        return Some(p.to_string_lossy().to_string());
-                    }
-                }
-            }
-        }
-        None
+        let mut images: Vec<_> = fs::read_dir(mod_dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                path.is_file()
+                    && ["preview", "cover", "thumbnail", "screenshot"].contains(&stem.as_str())
+                    && ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&ext.as_str())
+            })
+            .collect();
+        images.sort_by_key(|path| {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            let priority = if name == "preview.png" {
+                0
+            } else if name.starts_with("preview.") {
+                1
+            } else {
+                2
+            };
+            (priority, name)
+        });
+        images
+            .first()
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     pub fn save(&self, catalog_path: &Path) -> Result<(), std::io::Error> {
@@ -208,7 +234,7 @@ impl GameCatalog {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        super::storage::atomic_write(catalog_path, json.as_bytes())?;
+        super::backups::write(catalog_path, json.as_bytes())?;
         Ok(())
     }
 
@@ -283,6 +309,14 @@ impl GameCatalog {
                     }
                 }
 
+                if item.imported_at == 0 {
+                    item.imported_at = fs::metadata(&p)
+                        .ok()
+                        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|t| t.as_secs())
+                        .unwrap_or(0);
+                }
                 item.is_orphaned = !item.has_library_files(&p);
                 if !item.is_orphaned {
                     let calculated = Self::calculate_dir_size(&p);
@@ -290,10 +324,11 @@ impl GameCatalog {
                         item.size_bytes = calculated;
                     }
                 }
-                if item
-                    .preview_image
-                    .as_ref()
-                    .is_none_or(|image| !Path::new(image).is_file())
+                if !item.preview_hidden
+                    && item
+                        .preview_image
+                        .as_ref()
+                        .is_none_or(|image| !Path::new(image).is_file())
                 {
                     item.preview_image = Self::detect_preview_image(&p);
                 }

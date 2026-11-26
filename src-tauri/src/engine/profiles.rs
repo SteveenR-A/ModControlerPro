@@ -106,20 +106,10 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
 
         // Auto-detectar o asignar carátula/banner oficial (localmente desde Steam o CDN)
         if let Some(app_id) = p.steam_app_id {
-            let lib_dir = PathBuf::from(&p.library_path);
-            let lib_cover = lib_dir.join("cover.jpg");
-            if !lib_cover.exists() {
-                if let Some(steam_root) = SteamDetector::get_steam_install_path() {
-                    if let Some(local_img) =
-                        SteamDetector::get_local_steam_image(&steam_root, app_id as u64)
-                    {
-                        let _ = std::fs::create_dir_all(&lib_dir);
-                        let _ = std::fs::copy(&local_img, &lib_cover);
-                    }
-                }
-            }
-
-            if lib_cover.exists() {
+            let cached = super::images::cache_steam_cover(&p.get_library_dir(), app_id as u64)
+                .ok()
+                .flatten();
+            if let Some(lib_cover) = cached {
                 let cover_str = lib_cover.to_string_lossy().to_string();
                 if p.banner_image.as_ref() != Some(&cover_str) {
                     p.banner_image = Some(cover_str);
@@ -133,7 +123,12 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 if p.banner_image.is_none()
                     || p.banner_image
                         .as_ref()
-                        .map(|s| s.contains("fastly"))
+                        .map(|s| {
+                            s.contains("fastly")
+                                || (!s.starts_with("http")
+                                    && !s.starts_with("data:")
+                                    && super::images::read(Path::new(s)).is_err())
+                        })
                         .unwrap_or(false)
                 {
                     p.banner_image = Some(cdn_url);
@@ -141,7 +136,12 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
                 }
             }
         } else if p.banner_image.is_none() {
-            let lib_cover = PathBuf::from(&p.library_path).join("cover.jpg");
+            let png = PathBuf::from(&p.library_path).join("cover.png");
+            let lib_cover = if png.is_file() {
+                png
+            } else {
+                PathBuf::from(&p.library_path).join("cover.jpg")
+            };
             if lib_cover.exists() {
                 p.banner_image = Some(lib_cover.to_string_lossy().to_string());
                 modified = true;
@@ -220,7 +220,7 @@ pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(
         let _ = std::fs::create_dir_all(parent);
     }
     let json = serde_json::to_string_pretty(profiles)?;
-    super::storage::atomic_write(&profiles_file, json.as_bytes())?;
+    super::backups::write(&profiles_file, json.as_bytes())?;
     Ok(())
 }
 

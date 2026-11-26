@@ -78,3 +78,7 @@ $RECYCLE.BIN/
 *.njsproj
 *.sln
 *.sw?
+
+# Browser test reports
+/test-results/
+/playwright-report/

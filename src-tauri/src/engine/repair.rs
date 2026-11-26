@@ -126,7 +126,7 @@ impl ModRepairEngine {
                         item.path = cand.to_string_lossy().to_string();
                         item.is_orphaned = false;
                         item.size_bytes = GameCatalog::calculate_dir_size(cand);
-                        if item.preview_image.is_none() {
+                        if item.preview_image.is_none() && !item.preview_hidden {
                             item.preview_image = GameCatalog::detect_preview_image(cand);
                         }
                         return ModRepairResult {
@@ -154,7 +154,11 @@ impl ModRepairEngine {
                     item.is_orphaned = false;
                     item.source_archive = Some(archive_path.to_string_lossy().to_string());
                     item.size_bytes = GameCatalog::calculate_dir_size(&target_mod_dir);
-                    item.preview_image = GameCatalog::detect_preview_image(&target_mod_dir);
+                    item.preview_image = if item.preview_hidden {
+                        None
+                    } else {
+                        GameCatalog::detect_preview_image(&target_mod_dir)
+                    };
 
                     return ModRepairResult {
                         mod_name: item.name.clone(),
@@ -184,7 +188,11 @@ impl ModRepairEngine {
             item.is_orphaned = false;
             item.is_adopted = true;
             item.size_bytes = GameCatalog::calculate_dir_size(&target_mod_dir);
-            item.preview_image = GameCatalog::detect_preview_image(&target_mod_dir);
+            item.preview_image = if item.preview_hidden {
+                None
+            } else {
+                GameCatalog::detect_preview_image(&target_mod_dir)
+            };
 
             return ModRepairResult {
                 mod_name: item.name.clone(),

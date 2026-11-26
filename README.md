@@ -5,19 +5,18 @@
 </p>
 
 <p align="center">
-  <strong>Gestor universal de mods de alto rendimiento construido con Tauri v2, Rust y React.</strong><br>
-  Diseñado para superar las limitaciones de Vortex en juegos con empaquetados planos, proporcionar reseteo seguro atómico y ofrecer una experiencia visual prémium.
+  <strong>Gestor universal de mods de alto rendimiento construido en Rust nativo con GPUI (estilo Zed).</strong><br>
+  Diseñado para superar las limitaciones de Vortex en juegos con empaquetados planos, proporcionar reseteo seguro atómico y ofrecer una interfaz minimalista acelerada por GPU sin WebKitGTK.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Tauri-v2.0-blue?style=for-the-badge&logo=tauri" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Rust-Backend-orange?style=for-the-badge&logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/React-19-61dafb?style=for-the-badge&logo=react" alt="React 19" />
-  <img src="https://img.shields.io/badge/TypeScript-Ready-blue?style=for-the-badge&logo=typescript" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/UI-GPUI_0.9_(Zed)-blueviolet?style=for-the-badge" alt="GPUI" />
+  <img src="https://img.shields.io/badge/Rust-Workspace-orange?style=for-the-badge&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/Windows-11_Native-0078d4?style=for-the-badge&logo=windows11" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/Linux-Wayland_%2F_Vulkan-1793d1?style=for-the-badge&logo=linux" alt="Linux" />
 </p>
 
-Consulta la [guía de uso y recuperación de bibliotecas](docs/GUIA_DE_USO.md) para configurar juegos, importar mods y resolver archivos faltantes.
+Consulta la [guía de uso y recuperación de bibliotecas](docs/GUIA_DE_USO.md) para configurar juegos, importar mods y resolver archivos faltantes, o revisa el [documento de arquitectura y migración GPUI](docs/PLAN_MIGRACION_GPUI.md) para ver el diseño completo del workspace nativo.
 
 ---
 
@@ -78,32 +77,21 @@ Consulta la [guía de uso y recuperación de bibliotecas](docs/GUIA_DE_USO.md) p
 
 ```
 ModControlerPro/
-├── .agents/                 # Customizaciones, reglas e instrucciones del agente
-│   ├── rules/               # Directrices de seguridad de motor y backend
-│   └── skills/              # Guías de extensibilidad de perfiles de juego
-├── public/                  # Íconos y recursos estáticos del frontend
-├── src/                     # Aplicación Frontend (React + TypeScript)
-│   ├── components/          # Componentes modulares (SettingsView, TopBar, Sidebar...)
-│   ├── lib/                 # Cliente Tauri, temas y control de respuestas asíncronas
-│   ├── types/               # Tipos e interfaces TypeScript
-│   └── App.css              # Sistema de variables CSS y tokens de los 12 temas
-├── src-tauri/               # Backend de Alto Rendimiento (Rust + Tauri v2)
-│   ├── src/
-│   │   ├── engine/          # Catálogo, instalación, reparación, importación, Steam y watcher
-│   │   ├── commands.rs      # Controladores de invocación de Tauri
-│   │   └── lib.rs           # Punto de entrada de la biblioteca Tauri
-│   ├── icons/               # Ícono multi-resolución para Windows (16x16 a 256x256 px)
-│   ├── tests/               # Pruebas de integración con archivos temporales
-│   ├── examples/            # Diagnóstico de Steam e importación desde terminal
-│   ├── tauri.linux.conf.json # Configuración de empaquetado Linux
-│   └── Cargo.toml           # Dependencias nativas (rfd, walkdir, notify, tokio, etc.)
-├── tests/                   # Pruebas del control de respuestas asíncronas
-├── docs/                    # Guía de uso y recuperación
+├── Cargo.toml               # Cargo workspace raíz (mcp-core, mcp-gpui, src-tauri legado)
+├── crates/
+│   ├── mcp-core/            # Motor puro en Rust (catálogo, instalador, reset, Steam, Vortex, watcher, servicios)
+│   └── mcp-gpui/            # Interfaz nativa acelerada por GPU con GPUI (gpui-kit 0.9.1) estilo Zed
+│       ├── src/
+│       │   ├── theme.rs     # 12 temas dinámicos mapeados a ThemeColor
+│       │   ├── state/       # Caché GPU BGRA para portadas, filtros, ordenación y control de concurrencia
+│       │   └── views/       # TitleBar, Sidebar, Library (Grid + Lista densa), Inspector, Ctrl+K Palette, Vortex, ReShade, Settings y Overlays
+│       └── tests/           # Tests unitarios y headless GPUI (ui_smoke.rs)
+├── src/ & src-tauri/        # Shell legado Tauri v2 + React conservado temporalmente hasta confirmar retiro
+├── docs/                    # Guía de uso, recuperación y arquitectura GPUI
 ├── scripts/                 # Instalación y lanzamiento de la versión Linux
 ├── AGENTS.md                # Reglas globales de Antigravity para el repositorio
-├── ModControlerPro.bat      # Lanzamiento en Windows
-├── ModControlerPro.sh       # Lanzamiento en Linux
-└── package.json             # Scripts de Node.js y dependencias de frontend
+├── ModControlerPro.bat      # Lanzamiento nativo en Windows
+└── ModControlerPro.sh       # Lanzamiento nativo en Linux
 ```
 
 ---
@@ -113,59 +101,40 @@ Los perfiles activos se guardan en `profiles.json` dentro del directorio de dato
 ## 🚀 Inicio Rápido
 
 ### Requisitos Previos
-- **Node.js** (v24 o superior) y **npm**.
 - **Rust toolchain** (`rustc` y `cargo`).
-- **Windows 10 / 11** (64 bits), o **Linux** con GTK 3 y WebKitGTK 4.1.
-- En Linux, consulta los [prerrequisitos oficiales de Tauri](https://v2.tauri.app/start/prerequisites/).
+- **Windows 10 / 11** (64 bits, DirectX 11), o **Linux** (Vulkan + Wayland/X11 + `libxkbcommon-dev`). *No requiere Node.js ni WebKitGTK para ejecutar la interfaz GPUI.*
 
 ### 1. Lanzamiento con un solo clic
-Haz doble clic en el archivo:
-```cmd
-ModControlerPro.bat
-```
-El script iniciará el servidor de desarrollo de Vite y la ventana nativa de Tauri de forma automática.
+- **Windows:** Haz doble clic en `ModControlerPro.bat` (o ejecuta `ModControlerPro.bat --dev` para modo debug).
+- **Linux:** Ejecuta `./ModControlerPro.sh` (compila y reutiliza `target/standalone/mod-controler-pro`, con `--dev` para debug o `--rebuild` para recompilar release).
 
 ### 2. Ejecución Manual
-Para iniciar el entorno de desarrollo desde la terminal:
 ```bash
-# Instalar las versiones del archivo package-lock.json
-npm ci
+# Ejecutar la aplicación nativa GPUI en modo desarrollo
+cargo run -p mcp-gpui
 
-# Iniciar Vite y la ventana nativa mediante Tauri
-npm run tauri dev
+# Compilar binario release optimizado
+cargo build --release -p mcp-gpui
 ```
-
-Para trabajar únicamente con la interfaz en el navegador, usa `npm run dev`. Los comandos de archivos, catálogos y juegos requieren la ventana de Tauri.
 
 ---
 
 ## Linux, Steam e importación desde Windows 11
 
-Para instalar la versión optimizada para el usuario actual, ejecuta `bash scripts/install-linux.sh`. Aparecerá **Mod Controler Pro** en el menú de aplicaciones y podrás iniciarlo con `~/.local/bin/modcontroler-pro`. El ejecutable se guarda en `~/.local/lib/modcontroler-pro`, conservando los mods y la configuración existentes. Para actualizar una compilación release ya generada, usa `bash scripts/install-linux.sh --no-build`.
+Para instalar la versión optimizada para el usuario actual, ejecuta `bash scripts/install-linux.sh`. Aparecerá **Mod Controler Pro** en el menú de aplicaciones y podrás iniciarlo con `~/.local/bin/modcontroler-pro`. El ejecutable `mcp-gpui` se instala en `~/.local/lib/modcontroler-pro/mod-controler-pro`, conservando los mods y la configuración existentes. Para actualizar una compilación release ya generada, usa `bash scripts/install-linux.sh --no-build`.
 
-En Linux puedes iniciar la aplicación con `./ModControlerPro.sh`. El lanzador usa un ejecutable con la interfaz incluida, lo compila si hace falta y lo conserva en `src-tauri/target/standalone/`, separado del binario de pruebas. Si esa copia ya existe, la reutiliza; para probar cambios de código usa `./ModControlerPro.sh --dev`, y para actualizar la aplicación instalada vuelve a ejecutar `bash scripts/install-linux.sh`. En escritorios con systemd lo abre en un servicio de usuario independiente para que cerrar la app no afecte a la aplicación desde la que se lanzó.
+La aplicación GPUI renderiza directamente sobre GPU (Vulkan en Linux, DirectX 11 en Windows) sin WebKitGTK ni parches de compositor, manteniendo soporte nativo para tiling en Hyprland desde `520×360`, paleta global de comandos (`Ctrl+K`), inspector lateral derecho (`Esc` para cerrar) y pegado de portadas desde portapapeles (`Ctrl+V`).
 
-Las sesiones de Hyprland se detectan automáticamente y la ventana se abre sin barra de título. En Windows se mantienen los controles nativos. En Hyprland la ventana permite tamaños desde 520×360 y la interfaz se adapta al mosaico. Se utiliza el renderizador compatible de WebKitGTK para evitar bloqueos gráficos; puede consumir más CPU que la ruta DMABUF. En este modo se desactivan los desenfoques de fondo y las animaciones continuas para reducir el coste de desplazamiento. El ajuste afecta únicamente a este proceso y respeta un valor explícito de `WEBKIT_DISABLE_DMABUF_RENDERER`. Consulta la [guía oficial de problemas gráficos de Tauri](https://v2.tauri.app/develop/debug/linux-graphics/).
-
-La detección de Steam lee las bibliotecas adicionales de `libraryfolders.vdf`, incluidos los formatos antiguo y moderno. En Linux busca Steam nativo, Flatpak y Snap; en Windows conserva la detección desde el registro y las carpetas habituales. Si la biblioteca está en otro disco, usa **Juegos → Steam → Seleccionar biblioteca Steam en otro disco**. Los perfiles existentes se vinculan por AppID; los juegos sin perfil pueden añadirse desde esa misma vista. Los juegos Steam en Linux se inician mediante Steam para respetar Proton.
+La detección de Steam lee las bibliotecas adicionales de `libraryfolders.vdf`, incluidos los formatos antiguo y moderno. En Linux busca Steam nativo, Flatpak y Snap; en Windows conserva la detección desde el registro y las carpetas habituales. Los perfiles existentes se vinculan por AppID; los juegos sin perfil pueden añadirse desde el selector de juegos. Los juegos Steam en Linux se inician mediante Steam para respetar Proton.
 
 Los datos se guardan en `%APPDATA%/ModControlerPro` en Windows y `$XDG_DATA_HOME/ModControlerPro` (por defecto `~/.local/share/ModControlerPro`) en Linux. Cada juego conserva su propia biblioteca fuera del repositorio.
 
-Para recuperar los mods anteriores, abre **Configuración → Recuperar biblioteca de Windows 11**, selecciona el juego y el directorio `ModControlerPro` de `AppData/Roaming` de tu instalación Windows o su copia. Se copian los archivos, portadas y variantes del juego seleccionado; los mods existentes se omiten y las carpetas ausentes o los mods incompletos se indican en el resultado, sin incorporarlos al catálogo de destino. Las rutas se ajustan al destino y los mods quedan sin activar. El importador no copia registros de despliegue ni modifica la instalación del juego o los originales. Las descargas de Vortex se configuran por juego desde Configuración.
-
-Para comprobar las instalaciones Steam desde una terminal:
+Para comprobar las instalaciones Steam o importar catálogos desde terminal:
 
 ```bash
 cargo run --manifest-path src-tauri/Cargo.toml --example check_installation
-```
-
-Para importar los catálogos de los perfiles disponibles sin abrir la interfaz:
-
-```bash
 cargo run --manifest-path src-tauri/Cargo.toml --example check_installation -- --import-windows /ruta/AppData/Roaming/ModControlerPro
 ```
-
-Para generar el ejecutable Linux sin empaquetarlo, usa `npm run tauri build -- --debug --no-bundle`. El archivo `tauri.linux.conf.json` configura los paquetes Linux; Windows conserva el instalador NSIS.
 
 ---
 
@@ -174,28 +143,24 @@ Para generar el ejecutable Linux sin empaquetarlo, usa `npm run tauri build -- -
 Ejecuta estos comandos desde la raíz del repositorio:
 
 ```bash
-# Ejecutar las pruebas del backend sin cambiar de directorio
-cargo test --manifest-path src-tauri/Cargo.toml
+# Compilar y probar todo el workspace Rust (mcp-core, mcp-gpui y src-tauri)
+cargo test --workspace
 
-# Validar compilación de TypeScript y empaquetado de producción
-npm run build
-
-# Probar el aislamiento de respuestas asíncronas del frontend
-npm test
+# Compilar binario nativo GPUI
+cargo build -p mcp-gpui
 ```
 
-Las pruebas del backend cubren detección, instalación y reseteo, adopción, Steam, importación de bibliotecas, reparación, imágenes reales en cinco formatos, rechazo de datos dañados, recuperación de copias, aislamiento de conjuntos y revisión de conflictos. Se usan directorios temporales; no se instalan mods en juegos personales.
+Las pruebas automatizadas de `mcp-core` cubren detección, instalación, Safe Vanilla Reset, adopción, Steam, importación de bibliotecas, reparación, imágenes reales en cinco formatos, recuperación de copias, conjuntos y revisión de conflictos usando directorios temporales aislados. Las pruebas de `mcp-gpui` validan filtros, ordenación natural, control de concurrencia de cargas (`GameRequestTracker`), decodificación PNG a `RenderImage` BGRA, los 12 temas dinámicos y navegación/overlays en ventana headless (`#[gpui_kit::test]`).
 
-`npm test` ejecuta los casos asíncronos y las pruebas de carga parcial, filtros y ordenación. Para probar la interfaz con comandos Tauri simulados y datos ficticios:
+Los diálogos nativos (`rfd`), el portapapeles real del compositor/escritorio, el arranque de ventana GPU en Windows 11 / Hyprland y el lanzamiento de juegos reales requieren comprobación manual.
 
-```bash
-npx playwright install chromium
-npm run test:ui
-```
+El workflow `validate.yml` ejecuta `cargo build -p mcp-gpui` y `cargo test --workspace` en Linux y Windows en cada PR y push a `master`/`main`; `release.yml` genera los ejecutables nativos GPUI para Windows x64 y Linux x64 al publicar tags `v*`.
 
-Playwright inicia un servidor local en `127.0.0.1:1422`, verifica carga/error, portadas, conjuntos, conflictos y recuperación. Estas pruebas comprueban la interfaz y su contrato con los comandos; las pruebas Rust comprueban el almacenamiento y los archivos. Los diálogos nativos, el portapapeles real y la ejecución de juegos requieren comprobación manual en Windows y Linux. En Linux se prueban solo los tests habilitados para esa plataforma.
+---
 
-El workflow `validate.yml` ejecuta compilación y pruebas en Linux y Windows en cada PR y en los pushes a `master`/`main`; Linux también ejecuta las pruebas de interfaz. Este workflow no publica releases. `release.yml` conserva la generación del instalador Windows. Los resultados de Windows y de CI deben comprobarse en GitHub Actions después de publicar los cambios.
+## 🗺️ Arquitectura GPUI Implementada
+
+La migración arquitectónica descrita en [docs/PLAN_MIGRACION_GPUI.md](docs/PLAN_MIGRACION_GPUI.md) ya está implementada con `mcp-core` + `mcp-gpui`. Los archivos legados de Tauri/React (`src/`, `src-tauri/`, `tests/`, `package.json`, `vendor/glib`) se conservan intactos como respaldo coexisting hasta confirmar el retiro explícito por parte del usuario.
 
 ---
 

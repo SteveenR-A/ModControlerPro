@@ -1,6 +1,13 @@
 # Guía de uso y recuperación de bibliotecas
 
-Esta guía describe el comportamiento de Mod Controler Pro 1.3.1. Para instalar o compilar la aplicación, consulta el [README](../README.md).
+Esta guía describe el comportamiento de Mod Controler Pro (interfaz nativa en Rust + GPUI estilo Zed). Para instalar o compilar la aplicación, consulta el [README](../README.md).
+
+## Atajos y flujo rápido estilo Zed
+
+- **`Ctrl + K`:** Abre la paleta global de comandos para cambiar de juego, importar mods, alternar entre los 12 temas o abrir Diagnóstico, Copias de seguridad e Historial.
+- **`Ctrl + V`:** Con un mod abierto en el panel Inspector derecho (sin otro campo de texto enfocado), pega directamente una captura del portapapeles como `preview.png`.
+- **`Esc`:** Cierra la paleta de comandos, el modal activo o el panel Inspector lateral derecho.
+- **Vistas de biblioteca (`Cuadrícula` / `Lista densa`):** Alterna entre tarjetas visuales y tabla compacta estilo editor desde la barra superior de la biblioteca.
 
 ## Seleccionar y configurar un juego
 
@@ -59,9 +66,39 @@ La adopción de mods externos es una operación diferente: sirve para catalogar 
 
 Puedes asignar una imagen desde el menú de la tarjeta, pegar una imagen con el botón del portapapeles o usar `Ctrl + V` cuando la tarjeta tenga el foco. En Windows puedes preparar la captura con `Win + Shift + S`.
 
+Las imágenes asignadas se validan y convierten en Rust a `preview.png` dentro de la carpeta del mod. Se admiten PNG, JPEG, WebP, GIF (primer fotograma) y BMP. El límite de entrada es 20 MiB y 8192 píxeles por lado; las imágenes grandes se reducen hasta 1920 píxeles, conservando la proporción y sin ampliar las pequeñas. Un archivo inválido se rechaza antes de reemplazar la portada anterior.
+
+El botón del portapapeles utiliza el acceso nativo desde Rust en Windows, X11 y Wayland. El atajo `Ctrl+V` puede entregar la imagen desde el escritorio y utiliza el mismo guardado validado en Rust. Si no hay una imagen compatible o el escritorio no permite leerla, se muestra el error.
+
+Si una imagen falta, está dañada o falla al mostrarse, la tarjeta ofrece **Reintentar** y **Cambiar portada**. Las portadas de los juegos prueban una imagen alternativa de Steam cuando falla la fuente principal; si tampoco funciona, muestran su icono.
+
 Las imágenes asignadas se guardan en la carpeta del mod. La tarjeta confirma el pegado después de que el backend guarde la imagen; los errores de lectura o guardado se muestran en la interfaz. Al copiar el nombre, la confirmación verde aparece después de completar la escritura al portapapeles.
 
-Quitar una portada también retira su referencia de la lista de archivos extraídos si pertenecía al comprimido original, para que esa eliminación no marque el resto del mod como incompleto. Una portada `preview.*` ausente es opcional para la validación de archivos del mod.
+Quitar una portada también retira su referencia de la lista de archivos extraídos si pertenecía al comprimido original, para que esa eliminación no marque el resto del mod como incompleto. Una portada `preview.*` ausente es opcional para la validación de archivos del mod. La eliminación se recuerda para evitar que otra captura del paquete vuelva a aparecer al recargar. La detección automática prefiere `preview.*` y nombres de portada reconocibles (`cover`, `thumbnail`, `screenshot`), en lugar de elegir cualquier textura.
+
+Al exportar una portada oficial se genera un JPEG real. Se utiliza la copia local disponible; si hace falta descargarla desde Steam, el equipo debe tener `curl` y conexión. La descarga se valida antes de reemplazar el archivo de destino.
+
+## Estados, filtros y selección de la biblioteca
+
+La biblioteca distingue **cargando**, **error de lectura** y **biblioteca vacía**. Si falla una actualización, muestra el error y permite reintentar. Un fallo del estado del juego o del escaneo externo no descarta un catálogo leído correctamente; se muestra el aviso de la parte que falló.
+
+Usa **Mostrar** para ver todos los mods, activos, incompletos o sin portada. Usa **Orden** para priorizar activos y nombre, fecha o tamaño. Para catálogos antiguos sin fecha registrada se utiliza la fecha disponible de su carpeta. Los filtros y la búsqueda se combinan.
+
+Marca las casillas de las tarjetas o usa **Seleccionar visibles**. **Activar selección** abre la revisión de archivos y conflictos. **Desactivar selección** conserva los mods no seleccionados. Las operaciones se procesan en orden y se detienen ante el primer fallo; el mensaje indica cuántas se completaron. No constituyen una transacción global con reversión de todos los mods.
+
+Para guardar un conjunto, selecciona los mods, introduce un nombre y pulsa **Guardar selección**. Guardar con un nombre existente actualiza ese conjunto. Cargarlo vuelve a seleccionar sus mods, sin activarlos automáticamente. Los conjuntos están aislados por juego y no cambian las variantes ni la configuración de componentes. Un mod eliminado de la biblioteca deja de estar disponible aunque figure en un conjunto antiguo.
+
+La revisión previa muestra qué archivos se crearán, reemplazarán o retirarán y cuáles se conservarán por un conflicto. Desactiva el mod propietario o resuelve el conflicto antes de continuar. No puedes activar a la vez destinos repetidos ni dos mods para una misma ranura. El backend vuelve a comprobar el estado al aplicar, por lo que un cambio externo posterior a la revisión puede detener la activación.
+
+## Diagnosticar, consultar errores y recuperar configuración
+
+Abre **Configuración → Diagnóstico y recuperación → Diagnosticar juego**. El informe comprueba la instalación, permisos de lectura, escritura de la biblioteca, catálogo, integridad de archivos registrados, decodificación de portadas y mods externos. La escritura en la instalación se comprueba al desplegar; el diagnóstico no crea archivos en la carpeta del juego. Los botones de cada resultado llevan a la reparación, a la biblioteca o a las copias correspondientes. Puedes copiar el informe.
+
+Al guardar cambios de `catalog.json` o `profiles.json`, la aplicación conserva hasta diez versiones anteriores en `history/<nombre-del-archivo>/`, junto al archivo. Desde **Copias de catálogos y perfiles**, selecciona el catálogo del juego o los perfiles de todos los juegos, elige una versión y confirma la restauración. Antes de recuperar una versión se respalda el archivo actual. Las rutas del catálogo restaurado deben pertenecer a la biblioteca del juego seleccionado.
+
+Estas copias contienen configuración y metadatos. No recuperan archivos de mods eliminados ni revierten archivos del juego. Después de restaurar se vuelve a comprobar el estado real de la biblioteca y de la instalación. Para recuperar archivos de mods usa la reparación o una copia completa de la biblioteca.
+
+**Historial del juego** muestra las notificaciones guardadas para ese juego, con fecha y copia de detalles. La retención es de 200 notificaciones en total para la aplicación. Si falla la vigilancia automática de carpetas, aparece un aviso y puedes **Actualizar manualmente**.
 
 ## ReShade y restauración del juego
 
@@ -83,4 +120,4 @@ Dentro de esa raíz, `profiles.json` contiene los perfiles y `library/<game_id>/
 
 Para revisar una instalación concreta, comprueba la selección de carpetas, la importación de un mod de prueba, el cambio entre juegos, el pegado de una portada y la persistencia del tema al reiniciar. Comprueba también la activación y desactivación con el juego cerrado y el inicio del juego desde la aplicación.
 
-La revisión del 10 de octubre de 2026 validó las pruebas automáticas en Linux y la compilación del frontend. Los diálogos nativos, el portapapeles y el funcionamiento con juegos reales en Windows siguen requiriendo una comprobación manual.
+Las pruebas automáticas de Rust (`cargo test --workspace`) cubren motor (`mcp-core`), decodificación real de imágenes a GPU, filtros/orden, aislamiento de respuestas asíncronas, los 12 temas dinámicos y navegación en ventana headless GPUI (`#[gpui_kit::test]`). Los diálogos nativos, el portapapeles real del sistema y el lanzamiento con juegos reales en Windows y Linux siguen requiriendo comprobación manual. La validación en GitHub Actions se ejecuta al publicar los cambios.

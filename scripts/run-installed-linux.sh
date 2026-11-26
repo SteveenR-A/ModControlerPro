@@ -6,6 +6,16 @@ task_binary="$task_directory/mod-controler-pro"
 # Keep this application's processes separate from the application launching it.
 if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   if systemctl --user is-active --quiet modcontroler-pro.service; then
+    for task_arg in "$@"; do
+      if [[ "$task_arg" == nxm://* || "$task_arg" == NXM://* ]]; then
+        task_app_data="${XDG_DATA_HOME:-$HOME/.local/share}/ModControlerPro"
+        mkdir -p -- "$task_app_data"
+        task_nxm_tmp="$(mktemp "$task_app_data/.nxm_pending.XXXXXX")"
+        printf '%s\n' "$task_arg" > "$task_nxm_tmp"
+        mv -f -- "$task_nxm_tmp" "$task_app_data/nxm_pending"
+        break
+      fi
+    done
     if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
       hyprctl eval 'hl.dispatch(hl.dsp.focus({window="class:mod-controler-pro"}))' >/dev/null 2>&1 || true
     fi

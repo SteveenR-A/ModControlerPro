@@ -67,12 +67,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#da8129]/15 hover:bg-[#da8129]/25 border border-[#da8129]/30 hover:border-[#da8129]/50 text-[#f59e0b] hover:text-[#fbbf24] text-xs font-semibold transition-all shadow-sm cursor-pointer group"
         >
           <ExternalLink className="w-3.5 h-3.5 text-[#da8129] group-hover:scale-110 transition-transform" />
-          <span>Nexus Mods</span>
+          <span className="hidden sm:inline">Nexus Mods</span>
         </button>
 
         {/* Import Mod Button */}
         <button
           onClick={onOpenImport}
+          disabled={!activeGame}
           className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#d4b26f] hover:bg-[#e5c380] text-black text-xs font-bold transition-all shadow-md shadow-[#d4b26f]/20 cursor-pointer"
         >
           <FolderDown className="w-4 h-4 stroke-[2.2]" />
@@ -82,11 +83,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Safe Vanilla Reset Button */}
         <button
           onClick={() => setShowConfirmReset(true)}
+          disabled={!activeGame || gameState?.is_game_running}
           title="Retira los mods inyectados y restaura el juego a su estado limpio oficial"
           className="group flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-emerald-500/30 text-gray-300 hover:text-gray-100 text-xs font-medium transition-all cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5 text-gray-400 group-hover:text-emerald-400 transition-colors" />
-          <span>Restaurar Vanilla</span>
+          <span className="hidden sm:inline">Restaurar Vanilla</span>
         </button>
       </div>
 

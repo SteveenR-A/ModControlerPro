@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mcp-core",
+    "crates/mcp-gpui",
+    "src-tauri",
+]
+
+# GTK 3 needs glib 0.18; retain the upstream VariantStrIter security backport for src-tauri.
+[patch.crates-io]
+glib = { path = "vendor/glib" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+debug = 2
+strip = false
+
+[profile.release.build-override]
+opt-level = 0
+debug = 2
+codegen-units = 256
+strip = false

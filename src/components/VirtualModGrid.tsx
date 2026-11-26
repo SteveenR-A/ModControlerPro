@@ -1,12 +1,23 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { PackageOpen, Sparkles } from "lucide-react";
-import { GameCategory, ModItem } from "../types";
+import { GameCategory, ModItem, ModReference, ModSet } from "../types";
 import { api } from "../lib/api";
+import { filterLibrary, modKey, type LibraryFilter, type LibrarySort } from "../lib/libraryView";
 import { ModCard } from "./ModCard";
 
 interface VirtualModGridProps {
   gameId: string;
+  loading: boolean;
+  loadError: string;
+  loadFailed: boolean;
+  onClearSearch: () => void;
+  imageRevision: number;
+  filter: LibraryFilter;
+  onFilterChange: (filter: LibraryFilter) => void;
+  onRefresh: () => Promise<void>;
+  onOpenSettings: () => void;
+  onBatch: (targets: ModReference[], activate: boolean) => Promise<void>;
   categories: GameCategory[];
   mods: ModItem[];
   activeSlots: Record<string, string>;
@@ -21,7 +32,7 @@ interface VirtualModGridProps {
 }
 
 export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
-  gameId,
+  gameId, loading, loadError, loadFailed, onClearSearch, imageRevision, filter, onFilterChange, onRefresh, onOpenSettings, onBatch,
   categories,
   mods,
   activeSlots,
@@ -37,6 +48,27 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const scrollRef = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(3);
+
+  const [sort, setSort] = useState<LibrarySort>("name");
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [sets, setSets] = useState<ModSet[]>([]);
+  const [setName, setSetName] = useState("");
+  const [selectedSet, setSelectedSet] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [setsOpen, setSetsOpen] = useState(false);
+  const selectedMods = useMemo(() => mods.filter(mod => selection.has(modKey(mod))), [mods, selection]);
+  useEffect(() => { if (selectedMods.length) setSetsOpen(true); }, [selectedMods.length]);
+  useEffect(() => {
+    let disposed = false;
+    if (gameId) api.listModSets(gameId).then(sets => { if (!disposed) setSets(sets); }).catch(error => { if (!disposed) onError(`No se pudieron cargar los conjuntos: ${error}`); });
+    return () => { disposed = true; };
+  }, [gameId]);
+  const runSelection = async (activate: boolean) => {
+    setBusy(true);
+    try { await onBatch(selectedMods.map(({ category, name }) => ({ category, name })), activate); }
+    catch (error) { onError(String(error)); }
+    finally { setBusy(false); }
+  };
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -80,37 +112,8 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   }, [selectedCategory, activeSlots]);
 
   // Filtrado por categoría y búsqueda, con priorización de activos arriba y orden alfabético A-Z
-  const filteredMods = useMemo(() => mods
-    .filter((mod) => {
-      // Visibilidad en ambas pestañas: visible en su categoría primaria y en cualquier categoría donde tenga componentes
-      const matchesCategory =
-        selectedCategory === "ALL" ||
-        mod.category === selectedCategory ||
-        Boolean(mod.components && mod.components.some((c) => c.category === selectedCategory));
-
-      const matchesSearch =
-        !searchQuery.trim() ||
-        mod.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        mod.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        mod.files.some((f) => f.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (mod.components && mod.components.some((c) => c.name.toLowerCase().includes(searchQuery.toLowerCase())));
-
-      return matchesCategory && matchesSearch;
-    })
-    .sort((a, b) => {
-      const aActive = checkIsActive(a);
-      const bActive = checkIsActive(b);
-
-      // 1. Priorizar mods activos: los activos siempre se muestran primero arriba
-      if (aActive && !bActive) return -1;
-      if (!aActive && bActive) return 1;
-
-      // 2. Orden alfabético A - Z natural
-      return a.name.localeCompare(b.name, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
-    }), [mods, selectedCategory, searchQuery, checkIsActive]);
+  const filteredMods = useMemo(() => filterLibrary(mods, selectedCategory, searchQuery, filter, sort, checkIsActive),
+    [mods, selectedCategory, searchQuery, filter, sort, checkIsActive]);
 
   // Optimización de rendimiento: Precomputar conteos y estados activos de mods por categoría
   const categoryStats = useMemo(() => {
@@ -188,7 +191,7 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
   });
   useEffect(() => {
     rowVirtualizer.scrollToOffset(0);
-  }, [gameId, selectedCategory, searchQuery]);
+  }, [gameId, selectedCategory, searchQuery, filter, sort]);
   useEffect(() => { rowVirtualizer.measure(); }, [columns]);
 
   return (
@@ -243,26 +246,89 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
         })}
       </div>
 
+      <div className="shrink-0 max-h-[45%] overflow-y-auto">
+      <div className="flex flex-wrap items-center gap-2 text-xs mb-3 shrink-0">
+        <label className="flex items-center gap-2">Mostrar
+          <select aria-label="Filtrar mods" value={filter} onChange={event => onFilterChange(event.target.value as LibraryFilter)} className="bg-[var(--bg-secondary)] border border-white/15 rounded-lg p-2">
+            <option value="all">Todos</option><option value="active">Activos</option><option value="incomplete">Incompletos</option><option value="no-cover">Sin portada</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2">Orden
+          <select aria-label="Ordenar mods" value={sort} onChange={event => setSort(event.target.value as LibrarySort)} className="bg-[var(--bg-secondary)] border border-white/15 rounded-lg p-2">
+            <option value="name">Activos y nombre</option><option value="date">Más recientes</option><option value="size">Mayor tamaño</option>
+          </select>
+        </label>
+        <button disabled={!filteredMods.length || busy || loading} onClick={() => setSelection(previous => {
+          const next = new Set(previous); const allSelected = filteredMods.every(mod => next.has(modKey(mod)));
+          filteredMods.forEach(mod => { if (allSelected) next.delete(modKey(mod)); else next.add(modKey(mod)); }); return next;
+        })} className="p-2 rounded-lg bg-white/5 disabled:opacity-40">Seleccionar visibles</button>
+        <button aria-expanded={setsOpen} onClick={() => setSetsOpen(open => !open)} className="p-2 rounded-lg bg-white/5">Conjuntos guardados ({sets.length})</button>
+        {selectedMods.length > 0 && <>
+          <span>{selectedMods.length} seleccionados</span>
+          <button disabled={busy || loading || loadFailed} onClick={() => void runSelection(true)} className="p-2 rounded-lg bg-emerald-500/15 disabled:opacity-40">Activar selección</button>
+          <button disabled={busy || loading || loadFailed} onClick={() => void runSelection(false)} className="p-2 rounded-lg bg-white/10 disabled:opacity-40">Desactivar selección</button>
+          <button disabled={busy} onClick={() => setSelection(new Set())} className="p-2 underline">Limpiar selección</button>
+        </>}
+      </div>
+      {gameId && setsOpen && <div className="flex flex-wrap items-center gap-2 text-xs mb-4 shrink-0">
+        <label htmlFor="mod-set">Conjuntos</label>
+        <select id="mod-set" disabled={busy} value={selectedSet} onChange={event => {
+          const name = event.target.value; setSelectedSet(name);
+          const set = sets.find(set => set.name === name);
+          if (set) { setSelection(new Set(set.mods.map(modKey))); setSetName(name); }
+        }} className="bg-[var(--bg-secondary)] border border-white/15 rounded-lg p-2 max-w-48">
+          <option value="">Cargar una selección…</option>{sets.map(set => <option key={set.name} value={set.name}>{set.name}</option>)}
+        </select>
+        <input aria-label="Nombre del conjunto" maxLength={80} value={setName} onChange={event => setSetName(event.target.value)} placeholder="Nombre del conjunto" className="bg-white/5 border border-white/10 p-2 rounded-lg max-w-44" />
+        <button disabled={busy || !selectedMods.length || !setName.trim()} onClick={async () => {
+          setBusy(true);
+          try {
+            await api.saveModSet(gameId, { name: setName.trim(), mods: selectedMods.map(({ category, name }) => ({ category, name })) });
+            setSets(await api.listModSets(gameId)); setSelectedSet(setName.trim());
+            void api.recordActivity(gameId, "success", `Conjunto guardado: ${setName.trim()} (${selectedMods.length} mods).`).catch(console.warn);
+          } catch (error) { onError(`No se pudo guardar el conjunto: ${error}`); }
+          finally { setBusy(false); }
+        }} className="p-2 rounded-lg bg-white/10 disabled:opacity-40">Guardar selección</button>
+        {selectedSet && <button disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { await api.deleteModSet(gameId, selectedSet); setSets(await api.listModSets(gameId)); setSelectedSet(""); }
+          catch (error) { onError(String(error)); }
+          finally { setBusy(false); }
+        }} className="p-2 text-red-300 disabled:opacity-40">Eliminar conjunto</button>}
+        <span className="text-gray-500">Cargar un conjunto selecciona sus mods; actívalos con «Activar selección».</span>
+      </div>}
+      </div>
+      {loading && <p role="status" className="mb-3 text-sm text-gray-300">Cargando biblioteca…</p>}
+      {loadError && <div role="alert" className="mb-3 p-3 rounded-lg bg-amber-500/10 text-amber-200 text-xs whitespace-pre-wrap">
+        {loadError} <button onClick={() => void onRefresh()} className="underline ml-2">Reintentar</button>
+      </div>}
+
       {/* Mods Grid */}
       <div ref={scrollRef} className="min-w-0 min-h-0 flex-1 overflow-y-auto pr-1" style={{ scrollbarGutter: "stable" }}>
-        {filteredMods.length === 0 ? (
+        {filteredMods.length === 0 && (loading || loadFailed) ? <div className="h-full flex items-center justify-center text-gray-400 text-sm">
+          {loading ? "Comprobando el catálogo del juego…" : "No se puede mostrar la biblioteca hasta completar la lectura."}
+        </div> : filteredMods.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 text-gray-500">
             <div className="w-16 h-16 rounded-2xl bg-white/[0.02] border border-white/5 flex items-center justify-center text-gray-400 mb-4">
               <PackageOpen className="w-8 h-8 stroke-[1.5]" />
             </div>
-            <h3 className="text-base font-semibold text-gray-300 mb-1">No se encontraron mods</h3>
+            <h3 className="text-base font-semibold text-gray-300 mb-1">{!gameId ? "Selecciona un juego" : mods.length ? "No hay coincidencias" : "Tu biblioteca está lista para empezar"}</h3>
             <p className="text-xs text-gray-500 max-w-sm mb-6">
-              {searchQuery
-                ? "No hay mods que coincidan con tu búsqueda."
-                : "No hay mods instalados en esta categoría todavía."}
+              {mods.length ? "Cambia la búsqueda, la categoría o el filtro para ver tus mods." : "Importa un archivo, busca mods externos o revisa la ruta del juego."}
             </p>
             <button
               onClick={onOpenImport}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-semibold text-gray-200 transition-colors border border-white/10 cursor-pointer"
+              disabled={!gameId}
+              className="disabled:opacity-40 flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-xs font-semibold text-gray-200 transition-colors border border-white/10 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 text-[#d4b26f]" />
               <span>Importar un Mod Ahora</span>
             </button>
+            <div className="flex flex-wrap justify-center gap-4 mt-4 text-xs">
+              <button disabled={!gameId} onClick={() => void onRefresh()} className="underline disabled:opacity-40">Buscar mods existentes</button>
+              <button onClick={onOpenSettings} className="underline">Revisar configuración</button>
+              {mods.length > 0 && <button onClick={() => { onFilterChange("all"); setSelectedCategory("ALL"); onClearSearch(); }} className="underline">Restablecer filtros</button>}
+            </div>
           </div>
         ) : (
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
@@ -277,6 +343,12 @@ export const VirtualModGrid: React.FC<VirtualModGridProps> = ({
                 <ModCard
                   key={`${mod.category}-${mod.name}-${selectedCategory}`}
                   gameId={gameId}
+                  imageRevision={imageRevision}
+                  selected={selection.has(modKey(mod))}
+                  onSelect={() => setSelection(previous => {
+                    const next = new Set(previous); const key = modKey(mod);
+                    if (next.has(key)) next.delete(key); else next.add(key); return next;
+                  })}
                   mod={mod}
                   isActive={isModActive}
                   currentCategory={selectedCategory}

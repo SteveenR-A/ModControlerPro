@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { GameProfile, GameCatalog, GameStateResponse, ModItem, UntrackedModGroup } from "./types";
+import { GameProfile, GameCatalog, GameStateResponse, ModItem, UntrackedModGroup, ModReference } from "./types";
 import { api } from "./lib/api";
+import { loadLibraryData } from "./lib/libraryData";
+import { ActivationReview } from "./components/ActivationReview";
 import { GameDataRequests } from "./lib/gameDataRequests";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
@@ -30,6 +32,13 @@ export const App: React.FC = () => {
   const [untrackedGroups, setUntrackedGroups] = useState<UntrackedModGroup[]>([]);
   const [isAdopting, setIsAdopting] = useState<boolean>(false);
   const [isRepairing, setIsRepairing] = useState<boolean>(false);
+  const [dataStatus, setDataStatus] = useState<{ gameId: string | null; status: "loading" | "ready" | "error"; error: string }>({ gameId: null, status: "loading", error: "" });
+  const [profilesError, setProfilesError] = useState("");
+  const [profilesLoading, setProfilesLoading] = useState(true);
+  const [watcherError, setWatcherError] = useState("");
+  const [imageRevision, setImageRevision] = useState(0);
+  const [activation, setActivation] = useState<{ gameId: string; targets: ModReference[] } | null>(null);
+  const [libraryFilter, setLibraryFilter] = useState<"all" | "active" | "incomplete" | "no-cover">("all");
 
   const gameDataRequests = useRef(new GameDataRequests());
   const pendingActions = useRef(new Set<string>());
@@ -45,8 +54,9 @@ export const App: React.FC = () => {
 
   const addToast = useCallback((type: "success" | "error" | "info", text: string) => {
     const id = Date.now().toString() + Math.random().toString();
-    setToasts((prev) => [...prev, { id, type, text }]);
-  }, []);
+    setToasts((prev) => [...prev.slice(-4), { id, type, text }]);
+    void api.recordActivity(activeGame?.id || null, type, text).catch(error => console.warn("No se pudo guardar el historial", error));
+  }, [activeGame?.id]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -54,9 +64,11 @@ export const App: React.FC = () => {
 
   // Cargar juegos disponibles
   const loadGames = async () => {
+    setProfilesLoading(true);
     try {
       const list = await api.getGames();
       setGames(list);
+      setProfilesError("");
       const savedGameId = localStorage.getItem("mcp_last_active_game_id");
       const normalizedSavedId = savedGameId?.startsWith("alice_madness_returns") ? "alice_madness_returns" : savedGameId;
       const next = list.find((g) => g.id === gameDataRequests.current.gameId)
@@ -68,9 +80,12 @@ export const App: React.FC = () => {
       gameDataRequests.current.selectGame(next?.id || null);
       setActiveGame(next);
     } catch (err: any) {
+      setProfilesError(`No se pudieron cargar los juegos: ${String(err)}`);
       addToast("error", "Error cargando perfiles de juego.");
-    }
+    } finally { setProfilesLoading(false); }
   };
+
+  useEffect(() => { setActivation(null); setLibraryFilter("all"); }, [activeGame?.id]);
 
   // Persistir último juego seleccionado al cambiar
   useEffect(() => {
@@ -89,12 +104,23 @@ export const App: React.FC = () => {
   // Cargar catálogo y estado del juego activo
   const refreshGameData = useCallback(async () => {
     if (!activeGame) return;
-    await gameDataRequests.current.run(activeGame.id,
-      () => Promise.all([api.getCatalog(activeGame.id), api.getGameState(activeGame.id), api.scanUntrackedMods(activeGame.id)]),
-      ([catData, stateData, untracked]) => {
-        setCatalog(catData); setGameState(stateData); setUntrackedGroups(untracked);
+    const gameId = activeGame.id;
+    if (gameDataRequests.current.gameId !== gameId) return;
+    setDataStatus({ gameId, status: "loading", error: "" });
+    await gameDataRequests.current.run(gameId,
+      () => loadLibraryData(() => api.getCatalog(gameId), () => api.getGameState(gameId), () => api.scanUntrackedMods(gameId)),
+      ({ catalog, state, untracked, warnings }) => {
+        setCatalog(catalog);
+        setGameState(state);
+        setUntrackedGroups(untracked || []);
+        setImageRevision(revision => revision + 1);
+        setDataStatus({ gameId, status: "ready", error: warnings.join("\n") });
       },
-      (err) => addToast("error", "No se pudieron actualizar los mods: " + String(err)),
+      (err) => {
+        const error = `No se pudo leer la biblioteca: ${String(err)}`;
+        setDataStatus({ gameId, status: "error", error });
+        addToast("error", error);
+      },
     );
   }, [activeGame, addToast]);
 
@@ -116,7 +142,7 @@ export const App: React.FC = () => {
       refreshGameData();
     }).then((unsub) => {
       if (disposed) unsub(); else unlisten = unsub;
-    });
+    }).catch(error => { if (!disposed) setWatcherError(`No se pudo escuchar los cambios: ${String(error)}`); });
 
     return () => {
       disposed = true;
@@ -130,6 +156,19 @@ export const App: React.FC = () => {
     }).catch(err => console.warn("No se pudo obtener el modo gráfico", err));
   }, []);
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    api.onWatcherStatus(status => { if (!disposed) setWatcherError(status.error || ""); })
+      .then(async unsubscribe => {
+        if (disposed) { unsubscribe(); return; }
+        unlisten = unsubscribe;
+        const status = await api.getWatcherStatus();
+        if (!disposed) setWatcherError(status.error || "");
+      }).catch(error => { if (!disposed) setWatcherError(String(error)); });
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+
   // Manejador de tema visual
   useEffect(() => {
     document.body.setAttribute("data-theme", theme);
@@ -137,7 +176,7 @@ export const App: React.FC = () => {
   }, [theme]);
 
   // Acciones de mods con actualización optimista inmediata
-  const handleToggleActive = async (category: string, modName: string) => {
+  const executeToggleActive = async (category: string, modName: string) => {
     if (!activeGame) return;
     const actionKey = `${activeGame.id}:${category}`;
     if (pendingActions.current.has(actionKey)) return;
@@ -218,6 +257,28 @@ export const App: React.FC = () => {
     } finally {
       pendingActions.current.delete(actionKey);
     }
+  };
+
+  const handleToggleActive = (category: string, modName: string) => {
+    if (!activeGame) return;
+    const item = catalog.categories[category]?.[modName];
+    if (item?.is_active) void executeToggleActive(category, modName);
+    else setActivation({ gameId: activeGame.id, targets: [{ category, name: modName }] });
+  };
+
+  const handleBatch = async (targets: ModReference[], activate: boolean) => {
+    if (!activeGame || !targets.length) return;
+    if (activate) { setActivation({ gameId: activeGame.id, targets }); return; }
+    const gameId = activeGame.id;
+    let completed = 0;
+    try {
+      for (const target of targets) {
+        await api.deactivateMod(gameId, target.category, target.name);
+        completed++;
+      }
+      addToast("success", `${completed} mods desactivados.`);
+    } catch (error) { addToast("error", `${completed} mods desactivados antes de detenerse: ${String(error)}`); }
+    await refreshGameData();
   };
 
   const handleDeleteMod = async (category: string, modName: string) => {
@@ -432,6 +493,12 @@ export const App: React.FC = () => {
           onSafeReset={handleSafeReset}
         />
 
+        {watcherError && <div role="alert" className="px-5 py-3 bg-amber-500/10 text-amber-200 text-xs whitespace-pre-wrap">
+          Actualización automática no disponible: {watcherError}
+          <button onClick={() => void refreshGameData()} className="underline ml-3">Actualizar manualmente</button>
+        </div>}
+        {profilesError && <div role="alert" className="p-4 text-red-300">{profilesError} <button onClick={() => void loadGames()} className="underline">Reintentar</button></div>}
+
         {/* Banner de Adopción de Mods Huérfanos / Externos */}
         <OrphanBanner
           untrackedGroups={untrackedGroups}
@@ -455,6 +522,16 @@ export const App: React.FC = () => {
             <VirtualModGrid
               key={activeGame?.id}
               gameId={activeGame?.id || ""}
+              loading={profilesLoading || (!!activeGame && !profilesError && (dataStatus.gameId !== activeGame.id || dataStatus.status === "loading"))}
+              loadFailed={dataStatus.gameId === activeGame?.id && dataStatus.status === "error"}
+              onClearSearch={() => setSearchQuery("")}
+              loadError={dataStatus.gameId === activeGame?.id ? dataStatus.error : ""}
+              imageRevision={imageRevision}
+              filter={libraryFilter}
+              onFilterChange={setLibraryFilter}
+              onRefresh={refreshGameData}
+              onOpenSettings={() => setCurrentTab("settings")}
+              onBatch={handleBatch}
               categories={validCategories}
               mods={allMods}
               activeSlots={gameState?.active_slots || {}}
@@ -500,7 +577,9 @@ export const App: React.FC = () => {
               activeGame={activeGame}
               currentTheme={theme}
               onChangeTheme={setTheme}
-              onRefresh={loadGames}
+              onRefresh={async () => { await loadGames(); await refreshGameData(); }}
+              onOpenLibrary={(filter) => { setLibraryFilter(filter || "all"); setCurrentTab("library"); }}
+              onRepair={handleRepairAllOrphans}
               onSaveGamePath={async (p) => {
                 if (activeGame) {
                   await api.saveGamePath(activeGame.id, p);
@@ -513,6 +592,23 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
+
+      {activation && activation.gameId === activeGame?.id && <ActivationReview
+        key={activation.gameId} gameId={activation.gameId} targets={activation.targets} categories={activeGame.categories}
+        onClose={() => setActivation(null)} onConfirm={async () => {
+          let completed = 0;
+          try {
+            for (const target of activation.targets) {
+              const result = await api.activateMod(activation.gameId, target.category, target.name);
+              if (!result.success) throw new Error(result.message);
+              completed++;
+            }
+            addToast("success", `${completed} mods activados.`);
+          } catch (error) {
+            addToast("error", `${completed} mods activados antes de detenerse: ${String(error)}`);
+            throw error;
+          } finally { await refreshGameData(); }
+        }} />}
 
       {/* Modals */}
       <ImportModal

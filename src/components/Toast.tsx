@@ -51,11 +51,13 @@ const ToastItem: React.FC<{ toast: ToastMessage; onDismiss: (id: string) => void
 
   return (
     <div
+      role={toast.type === "error" ? "alert" : "status"}
       className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl bg-[#141720]/95 backdrop-blur-md border text-sm text-gray-200 animate-fade-in ${borderClass}`}
     >
       <div className="mt-0.5">{icon}</div>
       <div className="flex-1 font-medium leading-relaxed">{toast.text}</div>
       <button
+        aria-label="Cerrar notificación"
         onClick={() => onDismiss(toast.id)}
         className="text-gray-400 hover:text-gray-200 transition-colors p-1"
       >

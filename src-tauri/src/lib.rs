@@ -1,11 +1,11 @@
 pub mod commands;
-pub mod engine;
-pub mod error;
+pub use mcp_core::{engine, error};
 
 use std::sync::Arc;
+use tauri::Emitter;
 
 use crate::commands::*;
-use crate::engine::watcher::ModWatcher;
+use crate::engine::watcher::WatcherEvent;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -44,13 +44,31 @@ pub fn run() {
                 }))??;
             app.manage(app_state.clone());
             let handle = app.handle().clone();
-            let profiles = app_state.profiles.lock().map_err(|e| e.to_string())?;
-            let watcher = ModWatcher::spawn_watcher(handle, ModWatcher::paths(&profiles));
-            *app_state.watcher.lock().map_err(|e| e.to_string())? = Some(watcher);
+            app_state
+                .core
+                .start_watcher(Arc::new(move |event| match event {
+                    WatcherEvent::Status(status) => {
+                        let _ = handle.emit("watcher-status", status);
+                    }
+                    WatcherEvent::GameStateChanged => {
+                        let _ = handle.emit("game-state-changed", ());
+                    }
+                }))
+                .map_err(|e| e.to_string())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_games,
+            diagnose_game,
+            preview_activation,
+            list_mod_sets,
+            save_mod_set,
+            delete_mod_set,
+            get_watcher_status,
+            list_backups,
+            restore_backup,
+            record_activity,
+            get_activity,
             get_platform,
             get_graphics_mode,
             import_windows_library,
@@ -90,6 +108,7 @@ pub fn run() {
             remove_mod_preview_image,
             get_mod_image_data_url,
             save_mod_preview_base64,
+            paste_mod_preview,
             open_app_data_dir,
             get_app_data_dir_path,
             repair_orphaned_mods,

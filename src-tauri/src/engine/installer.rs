@@ -21,6 +21,19 @@ pub struct InstallResult {
     pub is_vortex_link_overwritten: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivationFile {
+    pub path: String,
+    pub action: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivationPreview {
+    pub files: Vec<ActivationFile>,
+    pub blocked: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Deployment {
     category: String,
@@ -33,6 +46,89 @@ type Changes = BTreeMap<String, Option<PathBuf>>;
 pub struct ModInstaller;
 
 impl ModInstaller {
+    /// Read-only preview. Activation repeats all checks under the catalog lock.
+    pub fn preview_activation(
+        profile: &GameProfile,
+        catalog: &GameCatalog,
+        category: &str,
+        name: &str,
+    ) -> Result<ActivationPreview, AppError> {
+        Self::ensure_game_not_running(profile)?;
+        let item = catalog
+            .categories
+            .get(category)
+            .and_then(|m| m.get(name))
+            .ok_or_else(|| AppError::NotFound(format!("Mod {name} no encontrado")))?;
+        let plan = Self::plan(profile, item)?;
+        let deployments = Self::load_deployments(profile)?;
+        let slot = profile
+            .categories
+            .iter()
+            .any(|c| c.id == category && c.slot_based);
+        let mut files = Vec::new();
+        for (relative, source) in &plan {
+            let target = checked_join(&profile.get_active_game_dir(), relative)?;
+            let (action, detail) = if let Some(old) = deployments.get(relative) {
+                if old.category != category || (!slot && old.mod_name != name) {
+                    (
+                        "blocked",
+                        format!("Pertenece a {}. Desactívalo primero.", old.mod_name),
+                    )
+                } else if target.is_file() && Self::hash(&target)? != old.hash {
+                    (
+                        "blocked",
+                        "Archivo modificado fuera de la aplicación; se conservará.".into(),
+                    )
+                } else {
+                    (
+                        "replace",
+                        format!("Sustituirá el archivo gestionado de {}.", old.mod_name),
+                    )
+                }
+            } else if target.is_file() {
+                let same = Self::hash(&target)? == Self::hash(source)?;
+                let config = target
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
+                    || category == "Config";
+                if (!same || !Self::temporary_target(relative)) && !config {
+                    (
+                        "blocked",
+                        "Archivo externo sin propiedad registrada; se conservará.".into(),
+                    )
+                } else if config {
+                    (
+                        "backup",
+                        "Se respaldará la configuración existente antes de reemplazarla.".into(),
+                    )
+                } else {
+                    ("adopt", "El archivo existente coincide con el mod.".into())
+                }
+            } else {
+                ("create", "Se creará un archivo del mod.".into())
+            };
+            files.push(ActivationFile {
+                path: relative.clone(),
+                action: action.into(),
+                detail,
+            });
+        }
+        // Slot replacement can also remove files absent from the incoming mod.
+        for (relative, old) in &deployments {
+            if old.category == category
+                && (slot || old.mod_name == name)
+                && !plan.contains_key(relative)
+            {
+                let mut changes = Changes::new();
+                let result = Self::removal(profile, relative, old, &mut changes);
+                files.push(ActivationFile { path: relative.clone(), action: if result.is_ok() { "remove" } else { "blocked" }.into(), detail: result.err().map(|e| e.to_string()).unwrap_or_else(|| format!("Se retirará el archivo gestionado de {} y se recuperará su respaldo si existe.", old.mod_name)) });
+            }
+        }
+        Ok(ActivationPreview {
+            blocked: files.iter().any(|f| f.action == "blocked"),
+            files,
+        })
+    }
     pub fn ensure_game_not_running(profile: &GameProfile) -> Result<(), AppError> {
         let mut sys = System::new();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All);

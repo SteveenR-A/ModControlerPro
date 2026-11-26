@@ -9,23 +9,23 @@ on:
 permissions:
   contents: write
 
-env:
-  ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: 'true'
-
 jobs:
-  build-windows:
-    name: Build Windows x64 Installer
-    runs-on: windows-latest
-
+  build-gpui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target-name: mod-controler-pro-windows-x64.exe
+            bin-path: target/release/mcp-gpui.exe
+          - os: ubuntu-24.04
+            target-name: mod-controler-pro-linux-x64
+            bin-path: target/release/mcp-gpui
+    name: Build GPUI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: 'npm'
 
       - name: Setup Rust Stable Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -33,49 +33,65 @@ jobs:
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: '. -> target'
 
-      - name: Install Frontend Dependencies
-        run: npm ci
+      - name: Install Linux GPUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-xcb-dev libfontconfig1-dev libfreetype6-dev libssl-dev
 
-      - name: Validate Frontend
-        run: npm run build
+      - name: Test Core and GPUI Workspace
+        run: cargo test -p mcp-core -p mcp-gpui --locked
 
-      - name: Test Frontend
-        run: npm test
+      - name: Build Native GPUI Binary
+        run: cargo build --release -p mcp-gpui --locked
 
-      - name: Test Backend
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Package Binary Artifact
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp "${{ matrix.bin-path }}" "dist-release/${{ matrix.target-name }}"
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            bundle="dist-release/mod-controler-pro-linux-x64-bundle"
+            mkdir -p "$bundle/scripts" "$bundle/src-tauri/icons"
+            cp "${{ matrix.bin-path }}" "$bundle/mod-controler-pro"
+            chmod 755 "$bundle/mod-controler-pro"
+            strip --strip-debug "$bundle/mod-controler-pro" || true
+            cp scripts/install-linux.sh scripts/run-installed-linux.sh "$bundle/scripts/"
+            cp src-tauri/icons/32x32.png src-tauri/icons/64x64.png src-tauri/icons/128x128.png src-tauri/icons/icon.png "$bundle/src-tauri/icons/"
+            tar -C "$bundle" -czf "dist-release/mod-controler-pro-linux-x64.tar.gz" .
+            rm -rf "$bundle"
+          fi
 
       - name: Resolve Release Tag
         id: release_tag
-        shell: pwsh
+        shell: bash
         run: |
-          if ("${{ github.ref_name }}".StartsWith("v")) {
-            $tag = "${{ github.ref_name }}"
-          } else {
-            $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-            $tag = "v$($config.version)"
-          }
-          Write-Host "Target release tag: $tag"
-          "tag=$tag" >> $env:GITHUB_OUTPUT
+          if [[ "${{ github.ref_name }}" == v* ]]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="v1.3.1"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Build and Release Tauri Application
-        uses: tauri-apps/tauri-action@v0
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ steps.release_tag.outputs.tag }}
-          releaseName: 'Mod Controler Pro ${{ steps.release_tag.outputs.tag }}'
-          releaseBody: |
-            ## Mod Controler Pro ${{ steps.release_tag.outputs.tag }}
-            
-            ### Novedades de esta versión:
-            - Almacenamiento aislado en `%APPDATA%\ModControlerPro` sin saturar el repositorio.
-            - Sistema de auto-reparación inteligente para mods huérfanos con banner de acción en 1 clic.
-            - Coexistencia segura con Vortex Bridge y detector de juegos de Steam.
-            - Protección ReShade anti-pantalla negra.
-            
-            Descarga el instalador ejecutable `.exe` adjunto para actualizar.
-          releaseDraft: false
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: Mod Controler Pro ${{ steps.release_tag.outputs.tag }}
+          files: dist-release/${{ matrix.target-name }}*
+          body: |
+            ## Mod Controler Pro ${{ steps.release_tag.outputs.tag }} (Native Rust + GPUI)
+
+            ### Novedades:
+            - Nueva interfaz nativa acelerada por GPU con **GPUI** (`mcp-gpui`) e inspiración minimalista estilo Zed.
+            - Núcleo desacoplado (`mcp-core`) con Safe Vanilla Reset atómico, adopción inversa, Steam detector, Vortex Bridge, ReShade Studio y diagnósticos.
+            - Paleta de comandos (`Ctrl+K`), Inspector lateral derecho, 12 temas dinámicos y decodificación de portadas GPU sin WebKitGTK.
+          draft: false
           prerelease: false

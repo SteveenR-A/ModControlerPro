@@ -10,6 +10,8 @@ import {
 import { GameProfile } from "../types";
 import { api } from "../lib/api";
 import { themes } from "../lib/themes";
+import { MaintenancePanel } from "./MaintenancePanel";
+import type { LibraryFilter } from "../lib/libraryView";
 
 interface SettingsViewProps {
   activeGame: GameProfile | null;
@@ -17,6 +19,8 @@ interface SettingsViewProps {
   onChangeTheme: (theme: string) => void;
   onSaveGamePath: (newPath: string) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onOpenLibrary: (filter?: LibraryFilter) => void;
+  onRepair: () => Promise<void>;
   onToast?: (type: "success" | "error" | "info", msg: string) => void;
 }
 
@@ -27,6 +31,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSaveGamePath,
   onToast,
   onRefresh,
+  onOpenLibrary, onRepair,
 }) => {
   const [gamePath, setGamePath] = useState(activeGame?.game_path || "");
   const [isBrowsing, setIsBrowsing] = useState(false);
@@ -46,8 +51,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const source = await api.pickFolder();
       if (!source) return;
       const report = await api.importWindowsLibrary(gameId, source);
-      onToast?.(report.missing.length ? "info" : "success",
-        `${report.imported} mods importados; ${report.skipped} omitidos; ${report.missing.length} sin archivos.${report.missing.length ? ` Faltan: ${report.missing.join(", ")}` : ""}`);
+      onToast?.(report.missing.length || report.warnings.length ? "info" : "success",
+        `${report.imported} mods importados; ${report.skipped} omitidos; ${report.missing.length} sin archivos.${report.missing.length ? ` Faltan: ${report.missing.join(", ")}` : ""}${report.warnings.length ? ` Advertencias: ${report.warnings.join("; ")}` : ""}`);
       await onRefresh();
     } catch (err) { onToast?.("error", `No se pudo importar la biblioteca: ${err}`); }
     finally { setIsImporting(false); }
@@ -168,7 +173,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SECTION 2: Dynamic Game Path Section (Windows 11 Explorer Integration) */}
-      <div className="pt-6 border-t border-white/5 flex flex-col gap-4">
+      <div id="game-path" className="pt-6 border-t border-white/5 flex flex-col gap-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-gray-300 flex items-center gap-2">
@@ -325,6 +330,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       )}
+
+      {activeGame && <MaintenancePanel key={activeGame.id} gameId={activeGame.id} onRefresh={onRefresh} onOpenLibrary={onOpenLibrary} onRepair={onRepair} onToast={onToast} />}
 
       {/* App Version Info Footer */}
       <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">

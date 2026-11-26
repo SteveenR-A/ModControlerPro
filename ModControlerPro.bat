@@ -1,9 +1,11 @@
 @echo off
-title Mod Controler Pro
+title Mod Controler Pro (Native GPUI)
 echo ========================================================
-echo   Mod Controler Pro - Universal Game Mod Manager
+echo   Mod Controler Pro - Universal Game Mod Manager (GPUI)
 echo ========================================================
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr :1420 ^| findstr LISTENING') do taskkill /f /pid %%a >nul 2>&1
-echo Iniciando servidor y ventana de Tauri...
-npm run tauri dev
-pause
+if "%1"=="--dev" (
+    cargo run -p mcp-gpui
+) else (
+    cargo run --release -p mcp-gpui
+)
+if errorlevel 1 pause

@@ -3,6 +3,7 @@ import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   GameProfile,
+  DiagnosticReport, WatcherStatus, BackupEntry, ActivityEntry, ModSet, ActivationPreview,
   GameCatalog,
   GameStateResponse,
   ModProposal,
@@ -19,9 +20,21 @@ import {
 } from "../types";
 
 export const api = {
+  pasteModPreview: (gameId: string, category: string, modName: string) => invoke<ModItem>("paste_mod_preview", { gameId, category, modName }),
+  diagnoseGame: (gameId: string) => invoke<DiagnosticReport>("diagnose_game", { gameId }),
+  previewActivation: (gameId: string, category: string, modName: string) => invoke<ActivationPreview>("preview_activation", { gameId, category, modName }),
+  listModSets: (gameId: string) => invoke<ModSet[]>("list_mod_sets", { gameId }),
+  saveModSet: (gameId: string, set: ModSet) => invoke<void>("save_mod_set", { gameId, set }),
+  deleteModSet: (gameId: string, name: string) => invoke<void>("delete_mod_set", { gameId, name }),
+  getWatcherStatus: () => invoke<WatcherStatus>("get_watcher_status"),
+  onWatcherStatus: (callback: (status: WatcherStatus) => void) => listen<WatcherStatus>("watcher-status", event => callback(event.payload)),
+  listBackups: (gameId: string, target: "catalog" | "profiles") => invoke<BackupEntry[]>("list_backups", { gameId, target }),
+  restoreBackup: (gameId: string, target: "catalog" | "profiles", name: string) => invoke<void>("restore_backup", { gameId, target, name }),
+  recordActivity: (gameId: string | null, level: string, message: string) => invoke<void>("record_activity", { gameId, level, message: message.slice(0, 4000) }),
+  getActivity: (gameId: string) => invoke<ActivityEntry[]>("get_activity", { gameId }),
   getGraphicsMode: async (): Promise<string> => invoke("get_graphics_mode"),
   getPlatform: async (): Promise<string> => invoke("get_platform"),
-  importWindowsLibrary: async (gameId: string, sourceDir: string): Promise<{ imported: number; skipped: number; missing: string[] }> => {
+  importWindowsLibrary: async (gameId: string, sourceDir: string): Promise<{ imported: number; skipped: number; missing: string[]; warnings: string[] }> => {
     return await invoke("import_windows_library", { gameId, sourceDir });
   },
   saveVortexPath: async (gameId: string, newPath: string | null): Promise<void> => {

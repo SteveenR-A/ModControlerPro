@@ -35,6 +35,9 @@ interface ModCardProps {
   onRepair?: () => void;
   onModUpdated?: () => void;
   onError: (message: string) => void;
+  imageRevision?: number;
+  selected?: boolean;
+  onSelect?: () => void;
 }
 
 export const ModCard: React.FC<ModCardProps> = ({
@@ -47,13 +50,17 @@ export const ModCard: React.FC<ModCardProps> = ({
   onRename,
   onRepair,
   onModUpdated,
-  onError,
+  onError, imageRevision = 0, selected = false, onSelect,
 }) => {
   const [showMenu, setShowMenu] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState(mod.name);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [isLoadingImage, setIsLoadingImage] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [imageRetry, setImageRetry] = useState(0);
+  const [isSavingImage, setIsSavingImage] = useState(false);
+  const imageRequest = useRef(0);
   const [copied, setCopied] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [isUpdatingComponent, setIsUpdatingComponent] = useState<string | null>(null);
@@ -96,33 +103,23 @@ export const ModCard: React.FC<ModCardProps> = ({
     }
   };
 
-  // Cargar imagen de vista previa si existe
+  // A refresh invalidates earlier reads, including replacements at the same path.
   useEffect(() => {
-    let isMounted = true;
+    const request = ++imageRequest.current;
+    setImageDataUrl(null);
+    setImageError("");
+    setIsLoadingImage(Boolean(mod.preview_image));
     if (mod.preview_image) {
-      setIsLoadingImage(true);
-      api
-        .getModImageDataUrl(mod.preview_image)
-        .then((url) => {
-          if (isMounted) {
-            setImageDataUrl(url);
-            setIsLoadingImage(false);
-          }
-        })
-        .catch(() => {
-          if (isMounted) {
-            setImageDataUrl(null);
-            setIsLoadingImage(false);
-          }
-        });
-    } else {
-      setImageDataUrl(null);
-      setIsLoadingImage(false);
+      api.getModImageDataUrl(mod.preview_image).then(url => {
+        if (imageRequest.current === request) setImageDataUrl(url);
+      }).catch(error => {
+        if (imageRequest.current === request) setImageError(String(error));
+      }).finally(() => {
+        if (imageRequest.current === request) setIsLoadingImage(false);
+      });
     }
-    return () => {
-      isMounted = false;
-    };
-  }, [mod.preview_image]);
+    return () => { imageRequest.current++; };
+  }, [gameId, mod.path, mod.preview_image, mod.preview_revision, imageRevision, imageRetry]);
 
   const handleStartRename = (e?: React.MouseEvent) => {
     if (e) {
@@ -149,22 +146,36 @@ export const ModCard: React.FC<ModCardProps> = ({
     setIsEditing(false);
   };
 
+  const showSavedImage = async (updated: ModItem, request: number) => {
+    const url = updated.preview_image ? await api.getModImageDataUrl(updated.preview_image) : null;
+    if (imageRequest.current === request) {
+      setImageDataUrl(url);
+      setImageError("");
+    }
+    void api.recordActivity(gameId, "success", `Portada actualizada: ${mod.name}.`).catch(console.warn);
+    onModUpdated?.();
+  };
+
   const handlePickCoverImage = async () => {
+    if (isSavingImage) return;
     setShowMenu(false);
+    setIsSavingImage(true);
+    const request = ++imageRequest.current;
     try {
       const selectedFile = await api.pickImageFile();
       if (selectedFile) {
         const updated = await api.setModPreviewImage(gameId, mod.category, mod.name, selectedFile);
-        const url = updated.preview_image ? await api.getModImageDataUrl(updated.preview_image) : null;
-        if (url) setImageDataUrl(url);
-        if (onModUpdated) onModUpdated();
+        await showSavedImage(updated, request);
       }
-    } catch (err) {
-      onError(`No se pudo guardar la portada: ${err}`);
-    }
+    } catch (err) { if (imageRequest.current === request) onError(`No se pudo guardar la portada: ${err}`); }
+    finally { setIsSavingImage(false); setIsLoadingImage(false); }
   };
 
   const savePreviewBlob = async (blob: Blob) => {
+    if (isSavingImage) return;
+    if (blob.size > 20 * 1024 * 1024) { onError("La imagen supera 20 MiB."); return; }
+    setIsSavingImage(true);
+    const request = ++imageRequest.current;
     try {
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -173,31 +184,22 @@ export const ModCard: React.FC<ModCardProps> = ({
         reader.onabort = () => reject(new Error("Lectura de imagen cancelada"));
         reader.readAsDataURL(blob);
       });
-      await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
-      setImageDataUrl(base64);
-      onModUpdated?.();
-    } catch (error) {
-      onError(`No se pudo guardar la imagen del portapapeles: ${error}`);
-    }
+      const updated = await api.saveModPreviewBase64(gameId, mod.category, mod.name, base64);
+      await showSavedImage(updated, request);
+    } catch (error) { if (imageRequest.current === request) onError(`No se pudo guardar la imagen del portapapeles: ${error}`); }
+    finally { setIsSavingImage(false); setIsLoadingImage(false); }
   };
 
   const handlePasteImageFromClipboard = async (e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    setShowMenu(false);
+    e?.stopPropagation();
+    if (isSavingImage) return;
+    setShowMenu(false); setIsSavingImage(true);
+    const request = ++imageRequest.current;
     try {
-      const clipboardItems = await navigator.clipboard.read();
-      for (const item of clipboardItems) {
-        const imageType = item.types.find((t) => t.startsWith("image/"));
-        if (imageType) {
-          const blob = await item.getType(imageType);
-          await savePreviewBlob(blob);
-          return;
-        }
-      }
-      alert("No se encontró ninguna imagen en el portapapeles. Copia una imagen o toma una captura con Win+Shift+S y vuelve a intentar.");
-    } catch (err) {
-      onError(`No se pudo leer el portapapeles: ${err}`);
-    }
+      const updated = await api.pasteModPreview(gameId, mod.category, mod.name);
+      await showSavedImage(updated, request);
+    } catch (error) { if (imageRequest.current === request) onError(`No se pudo pegar la portada: ${error}`); }
+    finally { setIsSavingImage(false); setIsLoadingImage(false); }
   };
 
   const handleCardPaste = (e: React.ClipboardEvent) => {
@@ -219,8 +221,12 @@ export const ModCard: React.FC<ModCardProps> = ({
   const handleRemoveCoverImage = async () => {
     setShowMenu(false);
     try {
+      ++imageRequest.current;
       await api.removeModPreviewImage(gameId, mod.category, mod.name);
       setImageDataUrl(null);
+      setImageError("");
+      setIsLoadingImage(false);
+      void api.recordActivity(gameId, "success", `Portada eliminada: ${mod.name}.`).catch(console.warn);
       if (onModUpdated) onModUpdated();
     } catch (err) {
       onError(`No se pudo quitar la portada: ${err}`);
@@ -286,7 +292,7 @@ export const ModCard: React.FC<ModCardProps> = ({
     >
       {/* Visual Cover / Preview Header */}
       <div className="relative w-full h-36 bg-black/40 border-b border-white/5 overflow-hidden flex items-center justify-center">
-        {isLoadingImage ? (
+        {isLoadingImage || isSavingImage ? (
           <div className="w-full h-full bg-white/[0.03] animate-pulse flex items-center justify-center">
             <span className="text-[10px] text-gray-500">Cargando imagen...</span>
           </div>
@@ -301,6 +307,7 @@ export const ModCard: React.FC<ModCardProps> = ({
               alt={mod.name}
               loading="lazy"
               decoding="async"
+              onError={() => { setImageDataUrl(null); setImageError("No se pudo mostrar la portada. Cambia el archivo o vuelve a intentar."); }}
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
             />
             <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/cover:opacity-100 transition-opacity flex items-center justify-center">
@@ -316,7 +323,7 @@ export const ModCard: React.FC<ModCardProps> = ({
               {renderCategoryBadge()}
             </div>
             <span className="text-[10px] text-gray-500 font-medium">
-              Mod de {mod.category}
+              {imageError ? "Portada no disponible" : `Mod de ${mod.category}`}
             </span>
           </div>
         )}
@@ -339,11 +346,23 @@ export const ModCard: React.FC<ModCardProps> = ({
           </button>
         </div>
       </div>
+      {imageError && <div role="status" className="px-3 py-2 bg-amber-500/10 text-amber-200 text-xs">
+        <p className="line-clamp-2" title={imageError}>{imageError}</p>
+        <div className="flex flex-wrap gap-3 mt-2">
+          <button disabled={isSavingImage} onClick={() => setImageRetry(value => value + 1)} className="underline">Reintentar</button>
+          <button disabled={isSavingImage} onClick={() => void handlePickCoverImage()} className="underline">Cambiar portada</button>
+        </div>
+      </div>}
+
 
       {/* Top Header Bar Overlay: Positioned outside the overflow-hidden container so dropdown can float freely! */}
       <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-20 pointer-events-none">
         {/* Category Pill Overlaid at top-left */}
         <div className="min-w-0 pointer-events-auto flex items-center gap-1 flex-wrap">
+      {onSelect && <label className="bg-black/80 rounded-lg p-1.5 flex items-center gap-2 text-xs cursor-pointer">
+        <input type="checkbox" checked={selected} onChange={onSelect} aria-label={`Seleccionar ${mod.name}`} />
+      </label>}
+
           <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-[#d4b26f] uppercase tracking-wider border border-white/10 shadow-sm whitespace-nowrap">
             {mod.category}
           </span>

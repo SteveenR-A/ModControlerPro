@@ -9,6 +9,7 @@ pub struct LibraryImportReport {
     pub imported: usize,
     pub skipped: usize,
     pub missing: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Import only the selected game's library. Never trust absolute paths from another OS,
@@ -140,13 +141,28 @@ pub fn import_library(
             for component in &mut item.components {
                 component.is_active = false;
             }
-            item.preview_image = GameCatalog::detect_preview_image(&staged).and_then(|image| {
+            item.preview_image = if item.preview_hidden {
+                None
+            } else {
+                GameCatalog::detect_preview_image(&staged)
+            }
+            .and_then(|image| {
                 Path::new(&image)
                     .strip_prefix(&staged)
                     .ok()
                     .map(|relative| target.join(relative).to_string_lossy().into_owned())
             });
             item.size_bytes = GameCatalog::calculate_dir_size(&staged);
+            if let Some(preview) = item.preview_image.as_ref() {
+                if let Ok(relative) = Path::new(preview).strip_prefix(&target) {
+                    if let Err(error) = super::images::read(&staged.join(relative)) {
+                        report.warnings.push(format!(
+                            "{category}/{}: portada no válida ({error})",
+                            item.name
+                        ));
+                    }
+                }
+            }
             destination.add_or_update(item);
             pending.push((staged, target));
             report.imported += 1;

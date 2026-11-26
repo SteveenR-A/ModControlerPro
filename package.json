@@ -4,11 +4,12 @@
   "version": "1.3.1",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/gameDataRequests.test.ts",
+    "test": "node --test --test-isolation=none tests/gameDataRequests.test.ts tests/libraryData.test.ts tests/libraryView.test.ts",
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:ui": "playwright test"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.10",
@@ -21,6 +22,7 @@
     "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",

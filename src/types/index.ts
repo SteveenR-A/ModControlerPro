@@ -68,6 +68,9 @@ export interface ModVariant {
 }
 
 export interface ModItem {
+  imported_at?: number;
+  preview_hidden?: boolean;
+  preview_revision?: number;
   name: string;
   category: string;
   files: string[];
@@ -170,3 +173,13 @@ export interface GameRepairSummary {
   results: ModRepairResult[];
 }
 
+
+export interface DiagnosticCheck { status: "ok" | "warning" | "error"; title: string; detail: string; action: string }
+export interface DiagnosticReport { game_id: string; checks: DiagnosticCheck[] }
+export interface WatcherStatus { active_paths: number; requested_paths: number; error?: string }
+export interface BackupEntry { name: string; size_bytes: number }
+export interface ActivityEntry { timestamp: number; game_id?: string; level: "success" | "info" | "error"; message: string }
+export interface ModReference { category: string; name: string }
+export interface ModSet { name: string; mods: ModReference[] }
+export interface ActivationFile { path: string; action: "create" | "replace" | "remove" | "blocked" | "adopt" | "backup"; detail: string }
+export interface ActivationPreview { files: ActivationFile[]; blocked: boolean }

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { GameProfile, SteamGameDetected, NewCustomGamePayload } from "../types";
 import { api } from "../lib/api";
+import { useGameImage } from "../lib/useGameImage";
 
 const GameThumbnail: React.FC<{
   src?: string;
@@ -29,46 +30,9 @@ const GameThumbnail: React.FC<{
   fallbackIcon: React.ReactNode;
   className?: string;
 }> = ({ src, appId, alt, fallbackIcon, className = "w-18 h-10" }) => {
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
-  const [hasError, setHasError] = useState(false);
+  const { url: imgUrl, onError } = useGameImage(src, appId);
 
-  useEffect(() => {
-    let isMounted = true;
-    setHasError(false);
-
-    if (src) {
-      if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("data:")) {
-        setImgUrl(src);
-      } else {
-        api
-          .getModImageDataUrl(src)
-          .then((url) => {
-            if (isMounted) setImgUrl(url);
-          })
-          .catch(() => {
-            if (appId && isMounted) {
-              setImgUrl(
-                `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
-              );
-            } else if (isMounted) {
-              setHasError(true);
-            }
-          });
-      }
-    } else if (appId) {
-      setImgUrl(
-        `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
-      );
-    } else {
-      setImgUrl(null);
-    }
-
-    return () => {
-      isMounted = false;
-    };
-  }, [src, appId]);
-
-  if (hasError || !imgUrl) {
+  if (!imgUrl) {
     return (
       <div
         className={`${className} rounded-lg bg-black/40 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden`}
@@ -85,8 +49,8 @@ const GameThumbnail: React.FC<{
       <img
         src={imgUrl}
         alt={alt}
-        onError={() => setHasError(true)}
-        className="w-full h-full object-cover object-center"
+        onError={onError}
+        className="w-full h-full object-contain object-center"
       />
     </div>
   );
