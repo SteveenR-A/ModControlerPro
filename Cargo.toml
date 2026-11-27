@@ -14,11 +14,16 @@ glib = { path = "vendor/glib" }
 codegen-units = 1
 lto = "thin"
 opt-level = 3
+debug = 0
+strip = "symbols"
+
+[profile.release-debug]
+inherits = "release"
 debug = 2
 strip = false
 
 [profile.release.build-override]
 opt-level = 0
-debug = 2
+debug = 0
 codegen-units = 256
 strip = false

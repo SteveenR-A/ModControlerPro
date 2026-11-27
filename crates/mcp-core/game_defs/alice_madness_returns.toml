@@ -1,0 +1,70 @@
+id = "alice_madness_returns"
+name = "Alice: Madness Returns"
+nexus_domain = "alicemadnessreturns"
+engine = "unreal3"
+icon = "Sparkles"
+banner_color = "#b03a2e"
+banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/19680/header.jpg"
+steam_app_id = 19680
+process_names = ["AliceMadnessReturns.exe"]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Alice Madness Returns"
+direct_executable = "Binaries\\Win32\\AliceMadnessReturns.exe"
+supports_reshade = true
+supports_vortex_bridge = false
+safe_reset_targets = [
+  "AliceGame/CookedPC/*.*",
+  "AliceGame/CookedPC/**",
+  "AliceGame/Config/*.ini",
+  "Binaries/Win32/d3d9.dll",
+  "Binaries/Win32/dxgi.dll",
+  "Binaries/Win32/dxgi.dll.disabled",
+  "Binaries/Win32/d3d11.dll",
+  "Binaries/Win32/ReShade.ini",
+  "Binaries/Win32/*.asi",
+  "Binaries/Win32/*.tpf",
+  "Binaries/Win32/*.def",
+  "Binaries/Win32/TexMod.exe",
+  "Binaries/Win32/*.fx",
+  "Binaries/Win32/reshade-shaders/*",
+  "Binaries/Win32/reshade-shaders/**",
+]
+
+[[categories]]
+id = "Packages"
+label = "Paquetes & Modelos (UPK)"
+target_dir = "AliceGame/CookedPC"
+file_patterns = ["*.upk"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Config"
+label = "Configuraciones & Fixes (INI)"
+target_dir = "AliceGame/Config"
+file_patterns = ["*.ini"]
+primary_file = "DefaultEngine.ini"
+slot_based = false
+
+[[categories]]
+id = "TexMod"
+label = "Skins & Texturas (TexMod / TPF)"
+target_dir = "Binaries/Win32"
+file_patterns = ["*.tpf", "*.def", "TexMod.exe"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "ReShade"
+label = "ReShade Presets"
+target_dir = "Binaries/Win32"
+file_patterns = ["*.ini", "*.fx", "d3d9.dll", "dxgi.dll"]
+primary_file = "ReShade.ini"
+slot_based = true
+
+[[categories]]
+id = "Plugins"
+label = "Parches & Mods (Binaries)"
+target_dir = "Binaries/Win32"
+file_patterns = ["*.dll", "*.asi", "*.exe"]
+primary_file = ""
+slot_based = false

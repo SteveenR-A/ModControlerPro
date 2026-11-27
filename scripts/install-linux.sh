@@ -43,9 +43,9 @@ mv -f -- "$task_temp" "$task_lib/mod-controler-pro"
 install -m755 -- scripts/run-installed-linux.sh "$task_lib/launch.sh"
 ln -sfn -- "$task_lib/launch.sh" "$task_bin/modcontroler-pro"
 for task_size in 32x32 64x64 128x128; do
-  install -Dm644 -- "src-tauri/icons/$task_size.png" "$task_data/icons/hicolor/$task_size/apps/modcontroler-pro.png"
+  install -Dm644 -- "assets/icons/$task_size.png" "$task_data/icons/hicolor/$task_size/apps/modcontroler-pro.png"
 done
-install -Dm644 -- src-tauri/icons/icon.png "$task_data/icons/hicolor/512x512/apps/modcontroler-pro.png"
+install -Dm644 -- assets/icons/icon.png "$task_data/icons/hicolor/512x512/apps/modcontroler-pro.png"
 cat > "$task_data/applications/modcontroler-pro.desktop" <<EOF
 [Desktop Entry]
 Name=Mod Controler Pro

@@ -9,7 +9,7 @@ use gpui_kit::*;
 use mcp_core::engine::catalog::ModItem;
 
 use crate::state::images::ImageEntry;
-use crate::state::library::split_mod_title_and_tech_tag;
+use crate::state::library::{plural, split_mod_title_and_tech_tag};
 use crate::views::app::ModControlerApp;
 
 impl ModControlerApp {
@@ -42,6 +42,15 @@ impl ModControlerApp {
             return div().into_any_element();
         };
 
+        for img_path in &item.preview_images {
+            self.ensure_image_loaded(img_path, item.preview_revision, cx);
+        }
+        for c in &item.components {
+            if let Some(ref c_img) = c.preview_image {
+                self.ensure_image_loaded(c_img, item.preview_revision, cx);
+            }
+        }
+
         let is_active = self.is_mod_active(&item);
         let cat = item.category.clone();
         let name = item.name.clone();
@@ -55,11 +64,19 @@ impl ModControlerApp {
         let cover_preview: AnyElement = if !item.preview_hidden {
             if let Some(ref path) = item.preview_image {
                 match self.image_cache.get(path, item.preview_revision) {
-                    Some(ImageEntry::Ready(img_ref)) => img(img_ref.clone())
+                    Some(ImageEntry::Ready(img_ref)) => div()
                         .w_full()
                         .h(px(176.0))
-                        .object_fit(ObjectFit::Cover)
+                        .flex_shrink_0()
+                        .overflow_hidden()
                         .rounded(px(6.0))
+                        .bg(theme.colors.secondary)
+                        .child(
+                            img(img_ref.clone())
+                                .w_full()
+                                .h_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
                         .into_any_element(),
                     Some(ImageEntry::Failed(err)) => div()
                         .w_full()
@@ -140,8 +157,9 @@ impl ModControlerApp {
         let name_copy = name.clone();
         let (nexus_title, _) = split_mod_title_and_tech_tag(&item.name);
 
+        let inspector_w = (360.0 * self.ui_scale).min(460.0);
         div()
-            .w(px(360.0))
+            .w(px(inspector_w))
             .h_full()
             .flex()
             .flex_col()
@@ -193,10 +211,10 @@ impl ModControlerApp {
                                 Button::new("insp-open-nexus")
                                     .xsmall()
                                     .ghost()
-                                    .icon(IconName::ExternalLink)
-                                    .tooltip("Buscar este mod en Nexus Mods")
+                                    .icon(IconName::Compass)
+                                    .tooltip("Buscar este mod en el explorador Nexus")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_nexus_mods(
+                                        this.open_nexus_explorer_with_query(
                                             Some(nexus_title.clone()),
                                             window,
                                             cx,
@@ -263,6 +281,23 @@ impl ModControlerApp {
                                         );
                                     })),
                             )
+                            .child({
+                                let cat_gal = cat.clone();
+                                let name_gal = name.clone();
+                                Button::new("insp-add-gallery")
+                                    .xsmall()
+                                    .outline()
+                                    .icon(IconName::Plus)
+                                    .label("Captura")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pick_and_add_gallery_image(
+                                            cat_gal.clone(),
+                                            name_gal.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                            })
                             .when(item.preview_image.is_some() && !item.preview_hidden, |this| {
                                 this.child(
                                     Button::new("insp-remove-cover")
@@ -280,6 +315,71 @@ impl ModControlerApp {
                                 )
                             }),
                     )
+                    // Multi-cover gallery selector
+                    .when(item.preview_images.len() > 1, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(format!("GALERÍA ({})", item.preview_images.len())),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .children(item.preview_images.iter().enumerate().map(|(idx, img_path)| {
+                                            let is_current =
+                                                item.preview_image.as_deref() == Some(img_path.as_str());
+                                            let cat_g = cat.clone();
+                                            let name_g = name.clone();
+                                            let path_g = img_path.clone();
+                                            let thumb = match self
+                                                .image_cache
+                                                .get(img_path, item.preview_revision)
+                                            {
+                                                Some(ImageEntry::Ready(img_ref)) => img(img_ref.clone())
+                                                    .size_full()
+                                                    .object_fit(ObjectFit::Cover)
+                                                    .into_any_element(),
+                                                _ => div()
+                                                    .size_full()
+                                                    .bg(self.palette.bg_secondary)
+                                                    .into_any_element(),
+                                            };
+                                            div()
+                                                .id(SharedString::from(format!("insp-gal-{idx}")))
+                                                .w(px(58.0))
+                                                .h(px(38.0))
+                                                .rounded(px(4.0))
+                                                .overflow_hidden()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(if is_current {
+                                                    self.palette.accent
+                                                } else {
+                                                    theme.colors.border
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.set_active_mod_preview(
+                                                        cat_g.clone(),
+                                                        name_g.clone(),
+                                                        path_g.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(thumb)
+                                        })),
+                                ),
+                        )
+                    })
                     // Primary deployment controls
                     .child(
                         div()
@@ -421,8 +521,13 @@ impl ModControlerApp {
                                 )),
                         )
                     })
-                    // Modular components
+                    // Modular components / packages
                     .when(!item.components.is_empty(), |this| {
+                        let pkg_title = if item.components.len() >= 2 {
+                            format!("PAQUETES DEL MOD ({})", item.components.len())
+                        } else {
+                            "COMPONENTES".to_string()
+                        };
                         this.child(
                             div()
                                 .flex()
@@ -433,12 +538,43 @@ impl ModControlerApp {
                                         .text_sm()
                                         .font_semibold()
                                         .text_color(theme.colors.muted_foreground)
-                                        .child("COMPONENTES"),
+                                        .child(pkg_title),
                                 )
                                 .children(item.components.iter().map(|c| {
                                     let cat_c = cat.clone();
                                     let name_c = name.clone();
                                     let comp_id = c.id.clone();
+                                    let cat_cov = cat.clone();
+                                    let name_cov = name.clone();
+                                    let comp_id_cov = c.id.clone();
+                                    let comp_thumb: Option<AnyElement> =
+                                        c.preview_image.as_ref().map(|img_path| {
+                                            match self
+                                                .image_cache
+                                                .get(img_path, item.preview_revision)
+                                            {
+                                                Some(ImageEntry::Ready(img_ref)) => div()
+                                                    .w(px(40.0))
+                                                    .h(px(28.0))
+                                                    .flex_shrink_0()
+                                                    .overflow_hidden()
+                                                    .rounded(px(4.0))
+                                                    .child(
+                                                        img(img_ref.clone())
+                                                            .w_full()
+                                                            .h_full()
+                                                            .object_fit(ObjectFit::Cover),
+                                                    )
+                                                    .into_any_element(),
+                                                _ => div()
+                                                    .w(px(40.0))
+                                                    .h(px(28.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(self.palette.bg_card)
+                                                    .flex_shrink_0()
+                                                    .into_any_element(),
+                                            }
+                                        });
                                     div()
                                         .px_2p5()
                                         .py_1p5()
@@ -447,45 +583,192 @@ impl ModControlerApp {
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
                                         .child(
                                             div()
                                                 .flex()
-                                                .flex_col()
+                                                .items_center()
+                                                .gap_2()
+                                                .flex_1()
                                                 .min_w_0()
+                                                .when_some(comp_thumb, |d, el| d.child(el))
                                                 .child(
                                                     div()
-                                                        .text_base()
-                                                        .font_medium()
-                                                        .truncate()
-                                                        .child(c.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(theme.colors.muted_foreground)
-                                                        .child(c.category.clone()),
+                                                        .flex()
+                                                        .flex_col()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_base()
+                                                                .font_medium()
+                                                                .truncate()
+                                                                .child(c.name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(
+                                                                    theme.colors.muted_foreground,
+                                                                )
+                                                                .child(format!(
+                                                                    "{} · {}",
+                                                                    c.category,
+                                                                    plural(
+                                                                        c.files.len(),
+                                                                        "archivo",
+                                                                        "archivos"
+                                                                    )
+                                                                )),
+                                                        ),
                                                 ),
                                         )
                                         .child(
-                                            Switch::new(SharedString::from(format!(
-                                                "comp-{}",
-                                                c.id
-                                            )))
-                                            .small()
-                                            .checked(c.is_active)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.toggle_mod_component(
-                                                    cat_c.clone(),
-                                                    name_c.clone(),
-                                                    comp_id.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .flex_shrink_0()
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "comp-cov-{}",
+                                                        c.id
+                                                    )))
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(IconName::FileImage)
+                                                    .tooltip("Asignar portada a este paquete")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.pick_and_set_component_preview(
+                                                                cat_cov.clone(),
+                                                                name_cov.clone(),
+                                                                comp_id_cov.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    Switch::new(SharedString::from(format!(
+                                                        "comp-{}",
+                                                        c.id
+                                                    )))
+                                                    .small()
+                                                    .checked(c.is_active)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.toggle_mod_component(
+                                                                cat_c.clone(),
+                                                                name_c.clone(),
+                                                                comp_id.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                ),
                                         )
                                 })),
                         )
                     })
+                    .when(
+                        item.nexus_mod_id.is_some()
+                            || item.nexus_author.is_some()
+                            || item.nexus_version.is_some(),
+                        |this| {
+                            let mono_font = theme.mono_font_family.clone();
+                            let update_ver = item
+                                .nexus_latest_version
+                                .as_deref()
+                                .filter(|rv| {
+                                    mcp_core::engine::nexus::is_version_newer(
+                                        item.nexus_version.as_deref(),
+                                        rv,
+                                    )
+                                })
+                                .map(mcp_core::engine::nexus::format_nexus_version);
+                            let meta = [
+                                item.nexus_author.as_ref().map(|a| format!("por {a}")),
+                                item.nexus_version
+                                    .as_ref()
+                                    .map(|v| mcp_core::engine::nexus::format_nexus_version(v)),
+                                item.nexus_mod_id.map(|id| format!("Nexus #{id}")),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                            let mod_link = item
+                                .nexus_game_domain
+                                .as_ref()
+                                .zip(item.nexus_mod_id)
+                                .map(|(d, id)| (d.clone(), id));
+                            this.child(
+                                div()
+                                    .p_2p5()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if update_ver.is_some() {
+                                        self.palette.warning.opacity(0.6)
+                                    } else {
+                                        theme.colors.border
+                                    })
+                                    .bg(theme.colors.background)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(mono_font)
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child(meta),
+                                    )
+                                    .when_some(update_ver, |d, rv| {
+                                        d.child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(px(4.0))
+                                                .bg(self.palette.warning.opacity(0.16))
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(self.palette.warning)
+                                                .child(format!("Nueva versión disponible: {rv}")),
+                                        )
+                                    })
+                                    .when_some(item.nexus_summary.clone(), |d, sum| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.colors.foreground)
+                                                .line_clamp(3)
+                                                .child(sum),
+                                        )
+                                    })
+                                    .when_some(mod_link, |d, (domain, mod_id)| {
+                                        d.child(
+                                            Button::new("insp-nexus-detail")
+                                                .xsmall()
+                                                .outline()
+                                                .icon(IconName::Compass)
+                                                .label("Ver ficha en Explorar Nexus")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.current_tab =
+                                                        crate::views::app::NavTab::Nexus;
+                                                    this.nexus_load_mod_detail(
+                                                        domain.clone(),
+                                                        mod_id,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    }),
+                            )
+                        },
+                    )
                     // Files preview
                     .child(
                         div()

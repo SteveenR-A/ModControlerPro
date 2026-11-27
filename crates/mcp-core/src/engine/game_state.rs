@@ -239,17 +239,21 @@ impl GameStateManager {
             };
             active_slots.insert("Paks".to_string(), format!("{} mods activos", count));
         } else {
-            for cat_mods in catalog.categories.values() {
+            for (cat_id, cat_mods) in &catalog.categories {
                 for (name, item) in cat_mods {
                     if item.is_active {
-                        active_mods.push(name.clone());
+                        if let Ok(key) = serde_json::to_string(&(cat_id, name)) {
+                            active_mods.push(key);
+                        } else {
+                            active_mods.push(name.clone());
+                        }
                     }
                 }
             }
         }
 
         // ReShade check
-        let reshade_preset = Self::detect_reshade_preset(&game_dir);
+        let reshade_preset = Self::detect_reshade_preset(profile, &game_dir);
         if let Some(ref p_name) = reshade_preset {
             active_slots.insert("ReShade".to_string(), p_name.clone());
         }
@@ -327,11 +331,18 @@ impl GameStateManager {
         "Mod Desconocido".to_string()
     }
 
-    fn detect_reshade_preset(game_dir: &Path) -> Option<String> {
-        let candidates = [
-            resolve_dir_case_insensitive(game_dir, "Binaries/Win32/ReShade.ini"),
-            resolve_dir_case_insensitive(game_dir, "ReShade.ini"),
-        ];
+    fn detect_reshade_preset(profile: &GameProfile, game_dir: &Path) -> Option<String> {
+        let mut candidates = Vec::new();
+        if let Some(cat) = profile.categories.iter().find(|c| c.id == "ReShade") {
+            if !cat.target_dir.trim().is_empty() {
+                candidates.push(resolve_dir_case_insensitive(
+                    game_dir,
+                    &format!("{}/ReShade.ini", cat.target_dir.trim_matches('/')),
+                ));
+            }
+        }
+        candidates.push(resolve_dir_case_insensitive(game_dir, "Binaries/Win32/ReShade.ini"));
+        candidates.push(resolve_dir_case_insensitive(game_dir, "ReShade.ini"));
 
         for ini_path in &candidates {
             if ini_path.exists() {
@@ -344,8 +355,11 @@ impl GameStateManager {
                                 .trim_start_matches("PresetPath=")
                                 .trim()
                                 .trim_matches('"');
-                            let p = Path::new(path_val);
-                            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path_val);
+                            let name = path_val
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(path_val)
+                                .trim();
                             if !name.is_empty() {
                                 return Some(name.to_string());
                             }

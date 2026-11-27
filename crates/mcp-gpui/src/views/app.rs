@@ -16,10 +16,13 @@ use mcp_core::engine::catalog::{GameCatalog, ModItem};
 use mcp_core::engine::diagnostics::DiagnosticReport;
 use mcp_core::engine::game_state::GameStateResponse;
 use mcp_core::engine::mod_sets::{ModReference, ModSet};
+use mcp_core::engine::nexus::{NexusAccountInfo, NexusModDetail, NexusModSummary, NexusSort};
 use mcp_core::engine::profiles::GameProfile;
 use mcp_core::engine::repair::GameRepairSummary;
 use mcp_core::engine::steam_detector::ProtonPrefixInfo;
-use mcp_core::engine::vortex::{parse_nxm_url, NxmLink, VortexDownloadItem};
+use mcp_core::engine::vortex::{
+    match_nxm_game_profile, nexus_mods_url_for_profile, parse_nxm_url, NxmLink, VortexDownloadItem,
+};
 use mcp_core::engine::watcher::{WatcherEvent, WatcherStatus};
 use mcp_core::{ActivityEntry, AppCore, GameImagesInfo, ReshadeBlackScreenStatus, UiSettings};
 
@@ -33,7 +36,10 @@ use crate::state::library::{
     ViewMode,
 };
 use crate::theme::{apply_theme_with_scale, Palette};
-use crate::views::overlays::{ActivationQueueItem, GameSelectorState, ImportReviewState};
+use crate::views::downloads::DownloadTask;
+use crate::views::overlays::{
+    ActivationQueueItem, GameSelectorState, GameSelectorTab, ImportReviewState,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoAction {
@@ -60,14 +66,26 @@ pub struct ToastItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Library,
+    Nexus,
+    Downloads,
     Vortex,
-    Reshade,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NexusDetailTab {
+    #[default]
+    Description,
+    Files,
+    Images,
+    Logs,
+    Stats,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Nexus,
     Themes,
     Diagnostics,
     Backups,
@@ -133,6 +151,37 @@ pub struct ModControlerApp {
     pub custom_path_input: Entity<InputState>,
     pub custom_exe_input: Entity<InputState>,
     pub custom_mod_folder_input: Entity<InputState>,
+    pub steam_search_input: Entity<InputState>,
+    pub nexus_search_input: Entity<InputState>,
+    pub nexus_api_key_input: Entity<InputState>,
+
+    pub nexus_account: Option<NexusAccountInfo>,
+    pub nexus_sort: NexusSort,
+    pub nexus_include_adult: bool,
+    pub nexus_results: Vec<NexusModSummary>,
+    pub nexus_total_count: u64,
+    pub nexus_offset: u32,
+    pub nexus_loading: bool,
+    pub nexus_error: Option<String>,
+    pub nexus_selected_mod_id: Option<u64>,
+    pub nexus_selected_detail: Option<NexusModDetail>,
+    pub nexus_detail_loading: bool,
+    pub nexus_detail_error: Option<String>,
+    pub nexus_full_view: bool,
+    pub nexus_detail_tab: NexusDetailTab,
+    pub nexus_gallery_index: usize,
+    pub nexus_gallery_paths: HashMap<String, String>,
+    pub nexus_thumb_paths: HashMap<(String, u64), String>,
+    pub nexus_browse_seq: u64,
+    pub nexus_installing_file_id: Option<u64>,
+    pub nexus_install_name_mode: mcp_core::services::NexusInstallNameMode,
+    pub nexus_checking_updates: bool,
+
+    pub downloads: Vec<DownloadTask>,
+    pub download_progress: Arc<std::sync::Mutex<HashMap<u64, (u64, Option<u64>, String)>>>,
+    pub op_progress: Arc<std::sync::Mutex<Option<String>>>,
+    pub next_download_id: u64,
+    pub selected_untracked_ids: HashSet<String>,
 
     pub command_palette_open: bool,
     pub command_selected_idx: usize,
@@ -142,6 +191,8 @@ pub struct ModControlerApp {
     pub inspected_mod: Option<(String, String)>,
     pub image_cache: GpuImageCache,
     pub request_tracker: GameRequestTracker,
+    pub grid_scroll_handle: UniformListScrollHandle,
+    pub list_scroll_handle: UniformListScrollHandle,
 
     pub active_overlay: Option<ActiveOverlay>,
     pub import_review: Option<ImportReviewState>,
@@ -203,6 +254,10 @@ impl ModControlerApp {
         let custom_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ruta de instalación del juego"));
         let custom_exe_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ejecutable (opcional, ej. eldenring.exe)"));
         let custom_mod_folder_input = cx.new(|cx| InputState::new(window, cx).placeholder("Carpeta destino de mods (ej. mods)"));
+        let steam_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar juegos de Steam por nombre o ruta..."));
+        let nexus_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar en Nexus Mods por nombre..."));
+        let nexus_api_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("Pega aquí tu Personal API Key (sección inferior en Nexus → API Keys)...").masked(true));
+        let nexus_account = core.nexus_get_account_sync();
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe(&search_input, |_, _, event, cx| {
@@ -213,6 +268,11 @@ impl ModControlerApp {
         subscriptions.push(cx.subscribe(&command_query, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.command_selected_idx = 0;
+                cx.notify();
+            }
+        }));
+        subscriptions.push(cx.subscribe(&steam_search_input, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         }));
@@ -270,6 +330,35 @@ impl ModControlerApp {
             custom_path_input,
             custom_exe_input,
             custom_mod_folder_input,
+            steam_search_input,
+            nexus_search_input,
+            nexus_api_key_input,
+            nexus_account,
+            nexus_sort: NexusSort::Endorsements,
+            nexus_include_adult: false,
+            nexus_results: Vec::new(),
+            nexus_total_count: 0,
+            nexus_offset: 0,
+            nexus_loading: false,
+            nexus_error: None,
+            nexus_selected_mod_id: None,
+            nexus_selected_detail: None,
+            nexus_detail_loading: false,
+            nexus_detail_error: None,
+            nexus_full_view: false,
+            nexus_detail_tab: NexusDetailTab::Description,
+            nexus_gallery_index: 0,
+            nexus_gallery_paths: HashMap::new(),
+            nexus_thumb_paths: HashMap::new(),
+            nexus_browse_seq: 0,
+            nexus_installing_file_id: None,
+            nexus_install_name_mode: mcp_core::services::NexusInstallNameMode::ModAndFile,
+            nexus_checking_updates: false,
+            downloads: Vec::new(),
+            download_progress: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            op_progress: Arc::new(std::sync::Mutex::new(None)),
+            next_download_id: 1,
+            selected_untracked_ids: HashSet::new(),
             command_palette_open: false,
             command_selected_idx: 0,
             selected_mod_keys: HashSet::new(),
@@ -277,14 +366,17 @@ impl ModControlerApp {
             inspected_mod: None,
             image_cache: GpuImageCache::default(),
             request_tracker,
+            grid_scroll_handle: UniformListScrollHandle::new(),
+            list_scroll_handle: UniformListScrollHandle::new(),
             active_overlay: None,
             import_review: None,
             activation_queue: Vec::new(),
             activation_busy: false,
             repair_summary: None,
             game_selector_state: GameSelectorState {
-                show_add_custom: false,
+                active_tab: GameSelectorTab::MyGames,
                 steam_scanning: false,
+                steam_importing: false,
                 steam_games: Vec::new(),
             },
             vortex_items: Vec::new(),
@@ -320,6 +412,8 @@ impl ModControlerApp {
         });
         let watcher_started = self.core.start_watcher(callback).is_ok();
         let nxm_pending_path = self.core.base_dir().join("nxm_pending");
+        let dl_progress_ref = self.download_progress.clone();
+        let op_progress_ref = self.op_progress.clone();
 
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -336,29 +430,86 @@ impl ModControlerApp {
                         }
                     }
                 }
-                let pending_nxm = if nxm_pending_path.is_file() {
-                    let content = std::fs::read_to_string(&nxm_pending_path).ok();
-                    let _ = std::fs::remove_file(&nxm_pending_path);
-                    content
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                } else {
-                    None
+                let pending_dl: HashMap<u64, (u64, Option<u64>, String)> = dl_progress_ref
+                    .lock()
+                    .map(|mut m| {
+                        let out = m.clone();
+                        m.clear();
+                        out
+                    })
+                    .unwrap_or_default();
+                let pending_op: Option<String> = op_progress_ref
+                    .lock()
+                    .ok()
+                    .and_then(|mut o| o.take());
+                let pending_nxms: Vec<String> = {
+                    let nxm_path = nxm_pending_path.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            if nxm_path.is_file() {
+                                let content = std::fs::read_to_string(&nxm_path).ok();
+                                let _ = std::fs::remove_file(&nxm_path);
+                                content
+                                    .map(|s| {
+                                        s.lines()
+                                            .map(str::trim)
+                                            .filter(|l| !l.is_empty())
+                                            .map(ToString::to_string)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            }
+                        })
+                        .await
                 };
 
-                if latest_status.is_none() && !game_changed && pending_nxm.is_none() {
+                if latest_status.is_none()
+                    && !game_changed
+                    && pending_nxms.is_empty()
+                    && pending_dl.is_empty()
+                    && pending_op.is_none()
+                {
                     continue;
                 }
                 let updated = this.update_in(cx, |app, window, cx| {
+                    let mut should_notify = false;
                     if let Some(st) = latest_status {
                         app.watcher_status = st;
+                        should_notify = true;
                     }
-                    if game_changed {
+                    if let Some(op_text) = pending_op {
+                        if app.active_operation.is_some() {
+                            app.active_operation = Some(op_text);
+                            should_notify = true;
+                        }
+                    }
+                    if !pending_dl.is_empty() {
+                        for (tid, (bytes, total, stage)) in pending_dl {
+                            if let Some(task) = app.downloads.iter_mut().find(|d| d.id == tid) {
+                                task.bytes_downloaded = bytes;
+                                if total.is_some() {
+                                    task.total_bytes = total;
+                                }
+                                task.stage_label = stage;
+                                if task.stage_label.contains("Instalando")
+                                    || task.stage_label.contains("Analizando")
+                                {
+                                    task.status = crate::views::downloads::DownloadStatus::Installing;
+                                } else {
+                                    task.status = crate::views::downloads::DownloadStatus::Downloading;
+                                }
+                            }
+                        }
+                        should_notify = true;
+                    }
+                    if game_changed && !app.core.should_ignore_watcher_event() {
                         app.refresh_active_game(window, cx);
-                    } else if pending_nxm.is_none() {
+                    } else if should_notify && pending_nxms.is_empty() {
                         cx.notify();
                     }
-                    if let Some(url) = pending_nxm {
+                    for url in pending_nxms {
                         app.handle_nxm_link(&url, window, cx);
                     }
                 });
@@ -389,10 +540,16 @@ impl ModControlerApp {
     }
 
     pub fn is_mod_active(&self, item: &ModItem) -> bool {
+        if item.is_active {
+            return true;
+        }
         let full_key = mod_key(&item.category, &item.name);
-        self.game_state
-            .as_ref()
-            .is_some_and(|st| st.active_mods.iter().any(|k| k == &item.name || k == &full_key))
+        self.game_state.as_ref().is_some_and(|st| {
+            st.active_slots
+                .get(&item.category)
+                .is_some_and(|slot_mod| slot_mod == &item.name)
+                || st.active_mods.iter().any(|k| k == &full_key)
+        })
     }
 
     pub fn category_counts(&self) -> HashMap<String, usize> {
@@ -515,17 +672,18 @@ impl ModControlerApp {
         let allow_dl = allow_download && self.attempted_game_downloads.insert(game_id.clone());
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let info = cx
+            let res = cx
                 .background_executor()
-                .spawn(async move { core.resolve_game_images_sync(&game_id, allow_dl) })
+                .spawn(async move {
+                    core.resolve_game_images_sync(&game_id, allow_dl)
+                        .map(|info| (game_id, info))
+                })
                 .await;
-            if let Ok(info) = info {
+            if let Ok((gid, info)) = res {
                 let _ = this.update(cx, |app, cx| {
-                    if let Some(active) = app.active_game_id.clone() {
-                        let rev = *app.game_image_revisions.get(&active).unwrap_or(&0);
-                        app.preload_game_images_info(&info, rev, cx);
-                        app.game_images.insert(active, info);
-                    }
+                    let rev = *app.game_image_revisions.get(&gid).unwrap_or(&0);
+                    app.preload_game_images_info(&info, rev, cx);
+                    app.game_images.insert(gid, info);
                     cx.notify();
                 });
             }
@@ -536,16 +694,44 @@ impl ModControlerApp {
     pub fn refresh_active_proton_prefix(&mut self, game_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let info = cx
+            let (gid, info) = cx
                 .background_executor()
-                .spawn(async move { core.get_proton_prefix_sync(&game_id).ok().flatten() })
+                .spawn(async move {
+                    let info = core.get_proton_prefix_sync(&game_id).ok().flatten();
+                    (game_id, info)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.active_game_id.as_deref() != Some(gid.as_str()) {
+                    return;
+                }
                 app.active_proton_prefix = info;
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn reset_library_scroll(&self) {
+        self.grid_scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        self.list_scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    pub fn invalidate_image_cache_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        for img in self.image_cache.invalidate_path(path) {
+            cx.drop_image(img, None);
+        }
+    }
+
+    fn invalidate_game_images_cache(&mut self, game_id: &str, cx: &mut Context<Self>) {
+        if let Some(prev) = self.game_images.get(game_id).cloned() {
+            for p in [prev.icon_path, prev.capsule_path, prev.cover_path]
+                .into_iter()
+                .flatten()
+            {
+                self.invalidate_image_cache_path(&p, cx);
+            }
+        }
     }
 
     pub fn pick_and_set_game_cover(
@@ -569,6 +755,7 @@ impl ModControlerApp {
                 .await;
             let _ = this.update_in(cx, |app, window, cx| match res {
                 Ok((gid, info)) => {
+                    app.invalidate_game_images_cache(&gid, cx);
                     let next_rev = app
                         .game_image_revisions
                         .get(&gid)
@@ -601,6 +788,7 @@ impl ModControlerApp {
                 .await;
             let _ = this.update_in(cx, |app, window, cx| match res {
                 Ok((gid, info)) => {
+                    app.invalidate_game_images_cache(&gid, cx);
                     let next_rev = app
                         .game_image_revisions
                         .get(&gid)
@@ -632,6 +820,7 @@ impl ModControlerApp {
                 .await;
             let _ = this.update_in(cx, |app, window, cx| match res {
                 Ok((gid, info)) => {
+                    app.invalidate_game_images_cache(&gid, cx);
                     let next_rev = app
                         .game_image_revisions
                         .get(&gid)
@@ -749,16 +938,41 @@ impl ModControlerApp {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        let msg = message.into();
+        let level_owned = level.to_string();
         self.toasts.push(ToastItem {
             id,
-            level: level.to_string(),
-            message: message.into(),
+            level: level_owned.clone(),
+            message: msg.clone(),
             undo,
         });
         if self.toasts.len() > 4 {
             let overflow = self.toasts.len() - 4;
             self.toasts.drain(0..overflow);
         }
+        let core = self.core.clone();
+        let active_game_id = self.active_game_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = core.record_activity_sync(active_game_id.clone(), &level_owned, msg);
+                    active_game_id.and_then(|gid| core.get_activity_sync(&gid).ok().map(|e| (gid, e)))
+                })
+                .await;
+            if let Some((gid, entries)) = entries {
+                let _ = this.update(cx, |app, cx| {
+                    if app.active_game_id.as_deref() == Some(gid.as_str())
+                        && app.current_tab == NavTab::Settings
+                        && app.settings_subtab == SettingsTab::Activity
+                    {
+                        app.activity_entries = entries;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let _ = this.update(cx, |app, cx| {
@@ -882,10 +1096,14 @@ impl ModControlerApp {
     pub fn select_tab(&mut self, tab: NavTab, window: &mut Window, cx: &mut Context<Self>) {
         self.current_tab = tab;
         match tab {
+            NavTab::Nexus => {
+                if self.nexus_results.is_empty() && !self.nexus_loading {
+                    self.nexus_browse_game(true, window, cx);
+                }
+            }
             NavTab::Vortex => self.load_vortex_downloads(window, cx),
-            NavTab::Reshade => self.load_reshade_status(window, cx),
             NavTab::Settings => self.refresh_settings_subtab_data(window, cx),
-            NavTab::Library => {}
+            NavTab::Library | NavTab::Downloads => {}
         }
         cx.notify();
     }
@@ -937,6 +1155,11 @@ impl ModControlerApp {
         self.catalog_error = None;
         self.game_state = bundle.game_state;
         self.untracked_groups = bundle.untracked.unwrap_or_default();
+        self.selected_untracked_ids = self
+            .untracked_groups
+            .iter()
+            .map(|g| g.group_id.clone())
+            .collect();
         self.mod_sets = mod_sets;
         self.warnings = bundle.warnings;
         if reset_order {
@@ -965,9 +1188,31 @@ impl ModControlerApp {
         self.reshade_status = None;
         self.active_proton_prefix = None;
         self.diagnostic_report = None;
+        self.nexus_browse_seq = self.nexus_browse_seq.wrapping_add(1);
+        self.nexus_loading = false;
+        self.nexus_results.clear();
+        self.nexus_total_count = 0;
+        self.nexus_offset = 0;
+        self.nexus_error = None;
+        self.nexus_selected_mod_id = None;
+        self.nexus_selected_detail = None;
+        self.nexus_detail_error = None;
+        self.nexus_full_view = false;
+        self.nexus_detail_tab = NexusDetailTab::Description;
+        self.nexus_gallery_index = 0;
+        self.nexus_search_input.update(cx, |s, cx| {
+            if !s.value().is_empty() {
+                s.set_value("", window, cx);
+            }
+        });
+        self.selected_untracked_ids.clear();
         self.reset_pinned_library_view();
+        self.reset_library_scroll();
         self.persist_ui_settings();
         self.refresh_active_game(window, cx);
+        if self.current_tab == NavTab::Nexus {
+            self.nexus_browse_game(true, window, cx);
+        }
     }
 
     pub fn refresh_active_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1078,7 +1323,11 @@ impl ModControlerApp {
             revision,
             blurred,
         };
-        if self.image_cache.entries.contains_key(&key) || self.image_cache.in_flight.contains(&key) {
+        if self.image_cache.entries.contains_key(&key) {
+            self.image_cache.touch(&key);
+            return;
+        }
+        if self.image_cache.in_flight.contains(&key) {
             return;
         }
         self.image_cache.in_flight.insert(key.clone());
@@ -1102,9 +1351,10 @@ impl ModControlerApp {
                 app.image_cache.in_flight.remove(&key);
                 match decoded {
                     Ok(render_img) => {
-                        app.image_cache
-                            .entries
-                            .insert(key, ImageEntry::Ready(render_img));
+                        let evicted = app.image_cache.insert_ready(key, render_img);
+                        for img in evicted {
+                            cx.drop_image(img, None);
+                        }
                     }
                     Err(err) => {
                         app.image_cache
@@ -1118,8 +1368,14 @@ impl ModControlerApp {
         .detach();
     }
 
-    pub fn open_game_selector(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_game_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.game_selector_state.active_tab = GameSelectorTab::MyGames;
         self.active_overlay = Some(ActiveOverlay::GameSelector);
+        if self.game_selector_state.steam_games.is_empty()
+            && !self.game_selector_state.steam_scanning
+        {
+            self.scan_steam_games_internal(None, false, window, cx);
+        }
         cx.notify();
     }
 
@@ -1260,9 +1516,15 @@ impl ModControlerApp {
 
         if let Some(first_image) = images.into_iter().next() {
             if self.current_tab == NavTab::Library {
+                let target_mod = self.resolve_cover_target_mod(cx);
                 if let (Some(game_id), Some((cat, mod_name))) =
-                    (self.active_game_id.clone(), self.inspected_mod.clone())
+                    (self.active_game_id.clone(), target_mod)
                 {
+                    let old_preview = self
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.categories.get(&cat)?.get(&mod_name))
+                        .and_then(|m| m.preview_image.clone());
                     let core = self.core.clone();
                     cx.spawn_in(window, async move |this, cx| {
                         let res = cx
@@ -1273,6 +1535,9 @@ impl ModControlerApp {
                             .await;
                         let _ = this.update_in(cx, |app, window, cx| match res {
                             Ok(_) => {
+                                if let Some(prev) = old_preview {
+                                    app.invalidate_image_cache_path(&prev, cx);
+                                }
                                 app.notify_user(
                                     "success",
                                     "Portada del mod actualizada al arrastrar.",
@@ -1295,7 +1560,7 @@ impl ModControlerApp {
             }
             self.notify_user(
                 "info",
-                "Inspecciona un mod o abre Configuración General para aplicar la imagen arrastrada.",
+                "Selecciona o pasa el ratón sobre un mod, o abre Configuración General para aplicar la imagen arrastrada.",
                 window,
                 cx,
             );
@@ -1311,15 +1576,25 @@ impl ModControlerApp {
     }
 
     pub fn handle_nxm_link(&mut self, raw_url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(link) = parse_nxm_url(raw_url) else {
+        let Some(mut link) = parse_nxm_url(raw_url) else {
             self.notify_user("warning", "Enlace nxm:// no reconocido.", window, cx);
             return;
         };
-        if let Some(ref matched_id) = link.matched_game_id {
-            if self.games.iter().any(|g| &g.id == matched_id)
-                && self.active_game_id.as_deref() != Some(matched_id.as_str())
-            {
-                self.select_game(matched_id.clone(), window, cx);
+        if let Some(matched_prof) = match_nxm_game_profile(&link.game_domain, &self.games) {
+            let matched_id = matched_prof.id.clone();
+            link.matched_game_id = Some(matched_id.clone());
+            if self.active_game_id.as_deref() != Some(matched_id.as_str()) {
+                self.select_game(matched_id, window, cx);
+            }
+        }
+        let target_gid = link
+            .matched_game_id
+            .clone()
+            .or_else(|| self.active_game_id.clone());
+        if self.nexus_account.is_some() && link.key.is_some() {
+            if let Some(gid) = target_gid {
+                self.nexus_install_nxm_direct(gid, link, window, cx);
+                return;
             }
         }
         self.pending_nxm = Some((link.clone(), Vec::new()));
@@ -1342,12 +1617,7 @@ impl ModControlerApp {
     }
 
     pub fn active_nexus_mods_url(&self, search_query: Option<&str>) -> String {
-        let game = self.active_game();
-        mcp_core::engine::vortex::nexus_mods_url(
-            game.map(|g| g.id.as_str()),
-            game.map(|g| g.name.as_str()),
-            search_query,
-        )
+        nexus_mods_url_for_profile(self.active_game(), search_query)
     }
 
     pub fn open_nexus_mods(
@@ -1676,6 +1946,11 @@ impl ModControlerApp {
         let Some(game_id) = self.active_game_id.clone() else {
             return;
         };
+        let old_preview = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.categories.get(&category)?.get(&mod_name))
+            .and_then(|m| m.preview_image.clone());
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -1685,6 +1960,9 @@ impl ModControlerApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(_) => {
+                        if let Some(prev) = old_preview {
+                            app.invalidate_image_cache_path(&prev, cx);
+                        }
                         app.inspected_mod = None;
                         app.notify_user("info", "Mod eliminado del catálogo.", window, cx);
                         app.refresh_active_game(window, cx);
@@ -1706,6 +1984,11 @@ impl ModControlerApp {
         let Some(game_id) = self.active_game_id.clone() else {
             return;
         };
+        let old_preview = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.categories.get(&category)?.get(&mod_name))
+            .and_then(|m| m.preview_image.clone());
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -1715,6 +1998,9 @@ impl ModControlerApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(_) => {
+                        if let Some(prev) = old_preview {
+                            app.invalidate_image_cache_path(&prev, cx);
+                        }
                         app.notify_user("success", "Portada pegada desde el portapapeles.", window, cx);
                         app.refresh_active_game(window, cx);
                     }
@@ -1726,6 +2012,91 @@ impl ModControlerApp {
     }
 
     pub fn pick_and_set_preview(
+        &mut self,
+        category: String,
+        mod_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let old_preview = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.categories.get(&category)?.get(&mod_name))
+            .and_then(|m| m.preview_image.clone());
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { mcp_core::AppCore::pick_image_file_sync(None) })
+                .await;
+            let Some(img_path) = picked else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.set_mod_preview_image_sync(&game_id, &category, &mod_name, &img_path)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match res {
+                    Ok(_) => {
+                        if let Some(prev) = old_preview {
+                            app.invalidate_image_cache_path(&prev, cx);
+                        }
+                        app.notify_user("success", "Portada actualizada.", window, cx);
+                        app.refresh_active_game(window, cx);
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_cover_for_mod(
+        &mut self,
+        category: String,
+        mod_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let old_preview = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.categories.get(&category)?.get(&mod_name))
+            .and_then(|m| m.preview_image.clone());
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.remove_mod_preview_image_sync(&game_id, &category, &mod_name)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match res {
+                    Ok(_) => {
+                        if let Some(prev) = old_preview {
+                            app.invalidate_image_cache_path(&prev, cx);
+                        }
+                        app.notify_user("info", "Portada eliminada.", window, cx);
+                        app.refresh_active_game(window, cx);
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_and_add_gallery_image(
         &mut self,
         category: String,
         mod_name: String,
@@ -1747,26 +2118,25 @@ impl ModControlerApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    core.set_mod_preview_image_sync(&game_id, &category, &mod_name, &img_path)
+                    core.add_mod_gallery_image_sync(&game_id, &category, &mod_name, &img_path)
                 })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                match res {
-                    Ok(_) => {
-                        app.notify_user("success", "Portada actualizada.", window, cx);
-                        app.refresh_active_game(window, cx);
-                    }
-                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("success", "Captura añadida a la galería del mod.", window, cx);
+                    app.refresh_active_game(window, cx);
                 }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
             });
         })
         .detach();
     }
 
-    pub fn remove_cover_for_mod(
+    pub fn set_active_mod_preview(
         &mut self,
         category: String,
         mod_name: String,
+        image_path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1778,17 +2148,102 @@ impl ModControlerApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    core.remove_mod_preview_image_sync(&game_id, &category, &mod_name)
+                    core.set_active_mod_preview_sync(&game_id, &category, &mod_name, &image_path)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_and_set_component_preview(
+        &mut self,
+        category: String,
+        mod_name: String,
+        component_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { mcp_core::AppCore::pick_image_file_sync(None) })
+                .await;
+            let Some(img_path) = picked else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.set_component_preview_image_sync(
+                        &game_id,
+                        &category,
+                        &mod_name,
+                        &component_id,
+                        &img_path,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("success", "Portada de paquete actualizada.", window, cx);
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn nexus_check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        if self.nexus_checking_updates {
+            return;
+        }
+        let core = self.core.clone();
+        let rt = self.runtime.clone();
+        self.nexus_checking_updates = true;
+        self.active_operation = Some("Comprobando actualizaciones en Nexus...".into());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move { core.nexus_check_updates(&game_id).await })
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.nexus_checking_updates = false;
+                app.active_operation = None;
                 match res {
-                    Ok(_) => {
-                        app.notify_user("info", "Portada eliminada.", window, cx);
+                    Ok(rep) => {
+                        let lvl = if rep.outdated > 0 { "warning" } else { "info" };
+                        app.notify_user(
+                            lvl,
+                            format!(
+                                "Actualizaciones Nexus: {} comprobados, {} con nueva versión, {} al día.",
+                                rep.checked, rep.outdated, rep.up_to_date
+                            ),
+                            window,
+                            cx,
+                        );
                         app.refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -1853,23 +2308,26 @@ impl ModControlerApp {
             return;
         }
         let core = self.core.clone();
+        self.active_operation = Some(format!("Analizando {} mods...", selected.len()));
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut queue = Vec::with_capacity(selected.len());
-                    for (cat, name) in selected {
-                        let preview = core.preview_activation_sync(&game_id, &cat, &name)?;
-                        queue.push(ActivationQueueItem {
+                    let previews = core.preview_activation_batch_sync(&game_id, &selected)?;
+                    let queue = previews
+                        .into_iter()
+                        .map(|(cat, name, preview)| ActivationQueueItem {
                             category: cat,
                             mod_name: name,
                             preview,
-                        });
-                    }
+                        })
+                        .collect::<Vec<_>>();
                     Ok::<_, mcp_core::error::AppError>(queue)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.active_operation = None;
                 match res {
                     Ok(queue) => {
                         app.activation_queue = queue;
@@ -1896,6 +2354,9 @@ impl ModControlerApp {
             return;
         }
         self.activation_busy = true;
+        self.active_operation = Some(format!("Activando {} mods...", items.len()));
+        let op_prog = self.op_progress.clone();
+        let token = self.request_tracker.begin_request(&game_id);
         let core = self.core.clone();
         cx.notify();
 
@@ -1903,28 +2364,31 @@ impl ModControlerApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut count = 0usize;
-                    for (cat, name) in items {
-                        core.activate_mod_sync(&game_id, &cat, &name)?;
-                        count += 1;
-                    }
-                    Ok::<_, mcp_core::error::AppError>(count)
+                    core.batch_activate_mods_sync(&game_id, &items, |idx, total, name| {
+                        if let Ok(mut g) = op_prog.lock() {
+                            *g = Some(format!("Activando {idx}/{total}: {name}"));
+                        }
+                    })
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.activation_busy = false;
+                app.active_operation = None;
                 app.active_overlay = None;
                 app.activation_queue.clear();
                 app.selected_mod_keys.clear();
                 match res {
-                    Ok(n) => {
+                    Ok((n, core_bundle)) => {
+                        if app.request_tracker.is_current(&token) {
+                            let (bundle, mod_sets) = core_bundle_to_loaded(core_bundle);
+                            app.apply_loaded_bundle(bundle, mod_sets, false);
+                        }
                         app.notify_user(
                             "success",
                             format!("{} {}.", plural(n, "mod", "mods"), if n == 1 { "activado" } else { "activados" }),
                             window,
                             cx,
                         );
-                        app.refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
@@ -1951,23 +2415,31 @@ impl ModControlerApp {
         if selected.is_empty() {
             return;
         }
+        self.active_operation = Some(format!("Desactivando {} mods...", selected.len()));
+        let op_prog = self.op_progress.clone();
+        let token = self.request_tracker.begin_request(&game_id);
         let core = self.core.clone();
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut count = 0usize;
-                    for (cat, name) in selected {
-                        core.deactivate_mod_sync(&game_id, &cat, &name)?;
-                        count += 1;
-                    }
-                    Ok::<_, mcp_core::error::AppError>(count)
+                    core.batch_deactivate_mods_sync(&game_id, &selected, |idx, total, name| {
+                        if let Ok(mut g) = op_prog.lock() {
+                            *g = Some(format!("Desactivando {idx}/{total}: {name}"));
+                        }
+                    })
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.active_operation = None;
                 app.selected_mod_keys.clear();
                 match res {
-                    Ok(n) => {
+                    Ok((n, core_bundle)) => {
+                        if app.request_tracker.is_current(&token) {
+                            let (bundle, mod_sets) = core_bundle_to_loaded(core_bundle);
+                            app.apply_loaded_bundle(bundle, mod_sets, false);
+                        }
                         app.notify_user(
                             "info",
                             format!(
@@ -1978,10 +2450,10 @@ impl ModControlerApp {
                             window,
                             cx,
                         );
-                        app.refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2010,6 +2482,7 @@ impl ModControlerApp {
             return;
         }
         self.active_operation = Some(format!("Moviendo a {to_category}..."));
+        let token = self.request_tracker.begin_request(&game_id);
         cx.notify();
         let core = self.core.clone();
         let gid_clone = game_id.clone();
@@ -2018,20 +2491,18 @@ impl ModControlerApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut reverted = Vec::new();
-                    for (from_cat, name) in selected {
-                        if core.move_mod_category_sync(&game_id, &from_cat, &name, &to_category)? {
-                            reverted.push((to_category.clone(), name, from_cat));
-                        }
-                    }
-                    Ok::<_, mcp_core::error::AppError>(reverted)
+                    core.batch_move_mod_category_sync(&game_id, &selected, &to_category)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.active_operation = None;
                 app.selected_mod_keys.clear();
                 match res {
-                    Ok(moves) => {
+                    Ok((moves, core_bundle)) => {
+                        if app.request_tracker.is_current(&token) {
+                            let (bundle, mod_sets) = core_bundle_to_loaded(core_bundle);
+                            app.apply_loaded_bundle(bundle, mod_sets, false);
+                        }
                         let count = moves.len();
                         let undo = (!moves.is_empty()).then_some(UndoAction::MoveCategory {
                             game_id: gid_clone,
@@ -2049,10 +2520,10 @@ impl ModControlerApp {
                             window,
                             cx,
                         );
-                        app.refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2090,20 +2561,20 @@ impl ModControlerApp {
             cx.notify();
             return;
         }
-        self.active_operation = Some("Eliminando mods...".into());
+        self.active_operation = Some(format!("Eliminando {} mods...", items.len()));
+        let op_prog = self.op_progress.clone();
+        let token = self.request_tracker.begin_request(&game_id);
         cx.notify();
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut count = 0usize;
-                    for (cat, name) in items {
-                        if core.delete_mod_sync(&game_id, &cat, &name)? {
-                            count += 1;
+                    core.batch_delete_mods_sync(&game_id, &items, |idx, total, name| {
+                        if let Ok(mut g) = op_prog.lock() {
+                            *g = Some(format!("Eliminando {idx}/{total}: {name}"));
                         }
-                    }
-                    Ok::<_, mcp_core::error::AppError>(count)
+                    })
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -2111,7 +2582,11 @@ impl ModControlerApp {
                 app.selected_mod_keys.clear();
                 app.inspected_mod = None;
                 match res {
-                    Ok(n) => {
+                    Ok((n, core_bundle)) => {
+                        if app.request_tracker.is_current(&token) {
+                            let (bundle, mod_sets) = core_bundle_to_loaded(core_bundle);
+                            app.apply_loaded_bundle(bundle, mod_sets, false);
+                        }
                         app.notify_user(
                             "info",
                             format!(
@@ -2122,10 +2597,10 @@ impl ModControlerApp {
                             window,
                             cx,
                         );
-                        app.refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2135,32 +2610,39 @@ impl ModControlerApp {
         let Some(game_id) = self.active_game_id.clone() else {
             return;
         };
-        let mods = set.mods.clone();
+        let mods: Vec<(String, String)> = set
+            .mods
+            .iter()
+            .map(|m| (m.category.clone(), m.name.clone()))
+            .collect();
         let set_name = set.name.clone();
+        self.active_operation = Some(format!("Aplicando set '{set_name}'..."));
+        let token = self.request_tracker.begin_request(&game_id);
         let core = self.core.clone();
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move {
-                    for m in &mods {
-                        core.activate_mod_sync(&game_id, &m.category, &m.name)?;
-                    }
-                    Ok::<_, mcp_core::error::AppError>(mods.len())
-                })
+                .spawn(async move { core.batch_activate_mods_sync(&game_id, &mods, |_, _, _| {}) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.active_operation = None;
                 match res {
-                    Ok(n) => {
+                    Ok((n, core_bundle)) => {
+                        if app.request_tracker.is_current(&token) {
+                            let (bundle, mod_sets) = core_bundle_to_loaded(core_bundle);
+                            app.apply_loaded_bundle(bundle, mod_sets, true);
+                        }
                         app.notify_user(
                             "success",
                             format!("Set '{}' aplicado ({n} mods).", set_name),
                             window,
                             cx,
                         );
-                        app.manual_refresh_active_game(window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2241,6 +2723,7 @@ impl ModControlerApp {
         let Some(game_id) = self.active_game_id.clone() else {
             return;
         };
+        let req_game_id = game_id.clone();
         let core = self.core.clone();
         self.vortex_loading = true;
         cx.notify();
@@ -2251,6 +2734,9 @@ impl ModControlerApp {
                 .spawn(async move { core.scan_vortex_sync(&game_id) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                    return;
+                }
                 app.vortex_loading = false;
                 match res {
                     Ok(items) => app.vortex_items = items,
@@ -2334,6 +2820,9 @@ impl ModControlerApp {
             || self.custom_path_input.focus_handle(cx).is_focused(window)
             || self.custom_exe_input.focus_handle(cx).is_focused(window)
             || self.custom_mod_folder_input.focus_handle(cx).is_focused(window)
+            || self.steam_search_input.focus_handle(cx).is_focused(window)
+            || self.nexus_search_input.focus_handle(cx).is_focused(window)
+            || self.nexus_api_key_input.focus_handle(cx).is_focused(window)
     }
 
     pub fn visible_filtered_mods_snapshot(&self, cx: &App) -> Vec<(String, String, bool)> {
@@ -2357,6 +2846,21 @@ impl ModControlerApp {
         .collect()
     }
 
+    fn resolve_mod_by_key(&self, key: Option<&str>, cx: &App) -> Option<(String, String)> {
+        let key = key?;
+        self.visible_filtered_mods_snapshot(cx)
+            .into_iter()
+            .find(|(c, n, _)| mod_key(c, n) == key)
+            .map(|(c, n, _)| (c, n))
+    }
+
+    fn resolve_cover_target_mod(&self, cx: &App) -> Option<(String, String)> {
+        self.inspected_mod
+            .clone()
+            .or_else(|| self.resolve_mod_by_key(self.focused_mod_key.as_deref(), cx))
+            .or_else(|| self.resolve_mod_by_key(self.hovered_mod_key.as_deref(), cx))
+    }
+
     fn move_focused_mod(&mut self, delta: isize, cx: &mut Context<Self>) {
         let items = self.visible_filtered_mods_snapshot(cx);
         if items.is_empty() {
@@ -2375,6 +2879,20 @@ impl ModControlerApp {
         };
         let (cat, name, _) = &items[next_idx];
         self.focused_mod_key = Some(mod_key(cat, name));
+        let strategy = if delta > 0 {
+            ScrollStrategy::Bottom
+        } else {
+            ScrollStrategy::Top
+        };
+        match self.view_mode {
+            ViewMode::Grid => {
+                let cols = self.last_grid_cols.max(1);
+                self.grid_scroll_handle.scroll_to_item(next_idx / cols, strategy);
+            }
+            ViewMode::List => {
+                self.list_scroll_handle.scroll_to_item(next_idx, strategy);
+            }
+        }
         cx.notify();
     }
 
@@ -2395,7 +2913,7 @@ impl ModControlerApp {
 
         if ctrl_or_cmd && key.eq_ignore_ascii_case("v") {
             if !text_focused {
-                if let Some((cat, name)) = self.inspected_mod.clone() {
+                if let Some((cat, name)) = self.resolve_cover_target_mod(cx) {
                     self.paste_cover_for_mod(cat, name, window, cx);
                     cx.stop_propagation();
                 }
@@ -2596,6 +3114,8 @@ impl Render for ModControlerApp {
         let palette_open = self.command_palette_open;
         let overlay = self.render_active_overlay(window, cx);
         let toasts = self.render_toasts_overlay(cx);
+        let drop_accent = self.palette.accent;
+        let drop_bg = self.palette.accent.opacity(0.06);
 
         div()
             .id("mcp-root")
@@ -2628,11 +3148,20 @@ impl Render for ModControlerApp {
                         }
                         _ => {}
                     }
+                } else if ev.keystroke.key.as_str() == "enter"
+                    && this.current_tab == NavTab::Nexus
+                    && this.nexus_search_input.focus_handle(cx).is_focused(window)
+                {
+                    this.nexus_browse_game(true, window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|this, ev, window, cx| {
                 this.handle_key_down(ev, window, cx);
             }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_2().border_color(drop_accent).bg(drop_bg)
+            })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_external_drop(paths.paths(), window, cx);
             }))
@@ -2652,38 +3181,93 @@ impl Render for ModControlerApp {
                     .child(self.render_sidebar(window, cx))
                     .child(match self.current_tab {
                         NavTab::Library => self.render_library(window, cx).into_any_element(),
+                        NavTab::Nexus => self.render_nexus(window, cx).into_any_element(),
+                        NavTab::Downloads => self.render_downloads(window, cx).into_any_element(),
                         NavTab::Vortex => self.render_vortex(window, cx).into_any_element(),
-                        NavTab::Reshade => self.render_reshade(window, cx).into_any_element(),
                         NavTab::Settings => self.render_settings(window, cx).into_any_element(),
                     })
                     .when(inspect_open, |this| {
                         this.child(self.render_inspector(window, cx))
                     }),
             )
-            .child(
+            .child({
+                let nexus_label = match &self.nexus_account {
+                    Some(acc) => format!(
+                        "Nexus: @{} ({})",
+                        acc.name,
+                        if acc.is_premium { "Premium" } else { "Free" }
+                    ),
+                    None => "Nexus: Sin conectar".to_string(),
+                };
+                let nexus_connected = self.nexus_account.is_some();
+                let engine_badge = self.active_game().map(|g| format!("{:?}", g.engine));
+                let mono_font = theme.mono_font_family.clone();
+
                 StatusBar::new()
                     .left(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_3()
                             .text_xs()
+                            .font_family(mono_font)
                             .text_color(theme.colors.muted_foreground)
                             .child(
                                 div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(if watcher_watching {
-                                        self.palette.emerald
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(if watcher_watching {
+                                                self.palette.emerald
+                                            } else {
+                                                self.palette.danger
+                                            }),
+                                    )
+                                    .child(if watcher_watching {
+                                        "FS: activo"
                                     } else {
-                                        self.palette.danger
+                                        "FS: inactivo"
                                     }),
                             )
-                            .child(if watcher_watching {
-                                "Monitor FS: activo"
-                            } else {
-                                "Monitor FS: inactivo"
+                            .child(
+                                div()
+                                    .id("statusbar-nexus-btn")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .hover(|s| s.text_color(theme.colors.foreground))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.settings_subtab = SettingsTab::Nexus;
+                                        this.select_tab(NavTab::Settings, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(if nexus_connected {
+                                                self.palette.emerald
+                                            } else {
+                                                theme.colors.muted_foreground.opacity(0.45)
+                                            }),
+                                    )
+                                    .child(nexus_label),
+                            )
+                            .when_some(engine_badge, |d, eng| {
+                                d.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme.colors.secondary)
+                                        .child(eng),
+                                )
                             }),
                     )
                     .right(
@@ -2691,8 +3275,8 @@ impl Render for ModControlerApp {
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
                             .child("Ctrl+K Comandos · / Buscar · Espacio Activar · Esc Cerrar"),
-                    ),
-            )
+                    )
+            })
             .when_some(toasts, |this, stack| this.child(stack))
             .when_some(overlay, |this, modal| this.child(modal))
             .when(palette_open, |this| {
@@ -2766,18 +3350,41 @@ pub fn run_app(
         });
 }
 
+fn core_bundle_to_loaded(b: mcp_core::services::GameBundle) -> (LoadedGameBundle, Vec<ModSet>) {
+    (
+        LoadedGameBundle {
+            catalog: b.catalog,
+            game_state: b.game_state,
+            untracked: b.untracked,
+            warnings: b.warnings,
+        },
+        b.mod_sets,
+    )
+}
+
 fn load_game_bundle_blocking(
     core: &AppCore,
     game_id: &str,
 ) -> (Result<LoadedGameBundle, String>, Vec<ModSet>) {
-    let cat_res = core.get_catalog_sync(game_id).map_err(|e| e.to_string());
-    let state_res = core.get_game_state_sync(game_id).map_err(|e| e.to_string());
-    let untracked_res = core
-        .scan_untracked_mods_sync(game_id)
-        .map_err(|e| e.to_string());
-    let bundle = load_game_bundle_parts(cat_res, state_res, untracked_res);
-    let sets = core.list_mod_sets_sync(game_id).unwrap_or_default();
-    (bundle, sets)
+    match core.load_game_bundle_sync(game_id) {
+        Ok(b) => {
+            let (loaded, sets) = core_bundle_to_loaded(b);
+            (Ok(loaded), sets)
+        }
+        Err(e) => {
+            let cat_res = core.get_catalog_sync(game_id).map_err(|err| err.to_string());
+            let state_res = core.get_game_state_sync(game_id).map_err(|err| err.to_string());
+            let untracked_res = core
+                .scan_untracked_mods_sync(game_id)
+                .map_err(|err| err.to_string());
+            let mut bundle = load_game_bundle_parts(cat_res, state_res, untracked_res);
+            if let Ok(ref mut ok) = bundle {
+                ok.warnings.push(e.to_string());
+            }
+            let sets = core.list_mod_sets_sync(game_id).unwrap_or_default();
+            (bundle, sets)
+        }
+    }
 }
 
 pub fn periodic_tick_duration() -> Duration {

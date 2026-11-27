@@ -1,6 +1,20 @@
 use crate::engine::steam_detector::SteamDetector;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GameEngineKind {
+    #[default]
+    Generic,
+    Unreal,
+    Unity,
+    PlatinumNier,
+    PlatinumReplicant,
+    Unreal3,
+    FromSoft,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameCategory {
@@ -16,6 +30,10 @@ pub struct GameCategory {
 pub struct GameProfile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub nexus_domain: Option<String>,
+    #[serde(default)]
+    pub engine: GameEngineKind,
     pub icon: String,
     pub banner_color: String,
     #[serde(default)]
@@ -49,6 +67,185 @@ impl GameProfile {
     }
 }
 
+fn dismissed_profiles_path(base_data_dir: &Path) -> PathBuf {
+    base_data_dir.join("dismissed_profiles.json")
+}
+
+pub(crate) fn load_dismissed_profile_ids(base_data_dir: &Path) -> HashSet<String> {
+    let Ok(bytes) = std::fs::read(dismissed_profiles_path(base_data_dir)) else {
+        return HashSet::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_dismissed_profile_ids(base_data_dir: &Path, ids: &HashSet<String>) {
+    let mut sorted: Vec<&String> = ids.iter().collect();
+    sorted.sort();
+    if let Ok(bytes) = serde_json::to_vec_pretty(&sorted) {
+        let _ = super::storage::atomic_write(&dismissed_profiles_path(base_data_dir), &bytes);
+    }
+}
+
+pub(crate) fn mark_profile_dismissed(base_data_dir: &Path, id: &str) {
+    let mut ids = load_dismissed_profile_ids(base_data_dir);
+    if ids.insert(id.to_string()) {
+        save_dismissed_profile_ids(base_data_dir, &ids);
+    }
+}
+
+pub(crate) fn unmark_profile_dismissed(base_data_dir: &Path, id: &str) {
+    let mut ids = load_dismissed_profile_ids(base_data_dir);
+    if ids.remove(id) {
+        save_dismissed_profile_ids(base_data_dir, &ids);
+    }
+}
+
+pub(crate) fn normalized_game_path_key(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    let resolved = if candidate.is_dir() {
+        std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf())
+    } else {
+        candidate.to_path_buf()
+    };
+    let mut norm = resolved.to_string_lossy().replace('\\', "/");
+    while norm.len() > 1 && norm.ends_with('/') {
+        norm.pop();
+    }
+    if norm.is_empty() {
+        None
+    } else {
+        Some(norm.to_ascii_lowercase())
+    }
+}
+
+fn profile_has_cataloged_mods(base_data_dir: &Path, profile_id: &str) -> bool {
+    let catalog_path = base_data_dir
+        .join("library")
+        .join(profile_id)
+        .join("catalog.json");
+    super::catalog::GameCatalog::load_or_create(&catalog_path)
+        .map(|cat| cat.categories.values().any(|mods| !mods.is_empty()))
+        .unwrap_or(false)
+}
+
+fn merge_official_metadata_into(target: &mut GameProfile, official: &GameProfile) -> bool {
+    let mut changed = false;
+    if target.nexus_domain.is_none() && official.nexus_domain.is_some() {
+        target.nexus_domain = official.nexus_domain.clone();
+        changed = true;
+    }
+    if target.engine == GameEngineKind::Generic && official.engine != GameEngineKind::Generic {
+        target.engine = official.engine;
+        changed = true;
+    }
+    if target.steam_app_id.is_none() && official.steam_app_id.is_some() {
+        target.steam_app_id = official.steam_app_id;
+        changed = true;
+    }
+    if target.direct_executable.is_none() && official.direct_executable.is_some() {
+        target.direct_executable = official.direct_executable.clone();
+        changed = true;
+    }
+    if !target.supports_reshade && official.supports_reshade {
+        target.supports_reshade = true;
+        changed = true;
+    }
+    for proc_name in &official.process_names {
+        if !target
+            .process_names
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(proc_name))
+        {
+            target.process_names.push(proc_name.clone());
+            changed = true;
+        }
+    }
+    for cat in &official.categories {
+        if !target.categories.iter().any(|c| c.id == cat.id) {
+            target.categories.push(cat.clone());
+            changed = true;
+        }
+    }
+    for reset_t in &official.safe_reset_targets {
+        if !target.safe_reset_targets.contains(reset_t) {
+            target.safe_reset_targets.push(reset_t.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn profiles_conflict(a: &GameProfile, b: &GameProfile) -> bool {
+    if a.steam_app_id.is_some() && a.steam_app_id == b.steam_app_id {
+        return true;
+    }
+    let a_key = Path::new(&a.game_path)
+        .is_dir()
+        .then(|| normalized_game_path_key(&a.game_path))
+        .flatten();
+    let b_key = Path::new(&b.game_path)
+        .is_dir()
+        .then(|| normalized_game_path_key(&b.game_path))
+        .flatten();
+    a_key.is_some() && a_key == b_key
+}
+
+fn deduplicate_profiles(
+    base_data_dir: &Path,
+    profiles: &mut Vec<GameProfile>,
+    official_ids: &HashSet<String>,
+) -> bool {
+    let mut modified = false;
+    let mut i = 0;
+    while i < profiles.len() {
+        let mut j = i + 1;
+        while j < profiles.len() {
+            if !profiles_conflict(&profiles[i], &profiles[j]) {
+                j += 1;
+                continue;
+            }
+            let i_has_mods = profile_has_cataloged_mods(base_data_dir, &profiles[i].id);
+            let j_has_mods = profile_has_cataloged_mods(base_data_dir, &profiles[j].id);
+            if i_has_mods && j_has_mods {
+                j += 1;
+                continue;
+            }
+
+            let keep_i = if i_has_mods != j_has_mods {
+                i_has_mods
+            } else {
+                let i_official = official_ids.contains(&profiles[i].id);
+                let j_official = official_ids.contains(&profiles[j].id);
+                !(j_official && !i_official)
+            };
+
+            let (keep_idx, drop_idx) = if keep_i { (i, j) } else { (j, i) };
+            let dropped = profiles[drop_idx].clone();
+            if (!Path::new(&profiles[keep_idx].game_path).is_dir()
+                || profiles[keep_idx].game_path.trim().is_empty())
+                && Path::new(&dropped.game_path).is_dir()
+            {
+                profiles[keep_idx].game_path = dropped.game_path.clone();
+            }
+            merge_official_metadata_into(&mut profiles[keep_idx], &dropped);
+
+            if !keep_i {
+                profiles.swap(i, j);
+            }
+            profiles.remove(j);
+            modified = true;
+        }
+        i += 1;
+    }
+    modified
+}
+
 pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     let profiles_file = base_data_dir.join("profiles.json");
     let mut profiles = if profiles_file.exists() {
@@ -65,10 +262,39 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
     let mut modified = false;
     let detected = SteamDetector::scan_steam_games();
 
-    // Asegurar que perfiles oficiales nuevos (como NieR Replicant) se incorporen si el usuario ya tenía profiles.json
+    // Asegurar que perfiles oficiales nuevos (como Stellar Blade o NieR Replicant) se incorporen sin duplicar ni revivir perfiles eliminados
+    let dismissed_ids = load_dismissed_profile_ids(base_data_dir);
     let default_profiles = get_default_profiles(base_data_dir);
+    let official_ids: HashSet<String> = default_profiles.iter().map(|p| p.id.clone()).collect();
     for def_p in default_profiles {
-        if !profiles.iter().any(|p| p.id == def_p.id) {
+        if let Some(existing) = profiles.iter_mut().find(|p| p.id == def_p.id) {
+            modified |= merge_official_metadata_into(existing, &def_p);
+            continue;
+        }
+        if dismissed_ids.contains(&def_p.id) {
+            continue;
+        }
+
+        let match_idx = profiles.iter().position(|p| {
+            (def_p.steam_app_id.is_some() && p.steam_app_id == def_p.steam_app_id)
+                || (Path::new(&p.game_path).is_dir()
+                    && normalized_game_path_key(&p.game_path)
+                        == normalized_game_path_key(&def_p.game_path)
+                    && normalized_game_path_key(&def_p.game_path).is_some())
+        });
+
+        if let Some(idx) = match_idx {
+            if !profile_has_cataloged_mods(base_data_dir, &profiles[idx].id) {
+                let mut promoted = def_p;
+                if Path::new(&profiles[idx].game_path).is_dir() {
+                    promoted.game_path = profiles[idx].game_path.clone();
+                }
+                profiles[idx] = promoted;
+                modified = true;
+            } else {
+                modified |= merge_official_metadata_into(&mut profiles[idx], &def_p);
+            }
+        } else {
             profiles.push(def_p);
             modified = true;
         }
@@ -207,6 +433,20 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
         p.update_installed_status();
     }
 
+    modified |= deduplicate_profiles(base_data_dir, &mut profiles, &official_ids);
+    for p in &mut profiles {
+        let library = base_data_dir
+            .join("library")
+            .join(&p.id)
+            .to_string_lossy()
+            .to_string();
+        if p.library_path != library {
+            p.library_path = library;
+            modified = true;
+        }
+        p.update_installed_status();
+    }
+
     if modified {
         let _ = save_profiles(base_data_dir, &profiles);
     }
@@ -225,302 +465,149 @@ pub fn save_profiles(base_data_dir: &Path, profiles: &[GameProfile]) -> Result<(
 }
 
 pub fn get_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
-    let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let default_vortex_nier = if !appdata.is_empty() {
-        Some(format!("{}\\Vortex\\downloads\\nierautomata", appdata))
-    } else {
-        None
-    };
-    let default_vortex_replicant = if !appdata.is_empty() {
-        Some(format!("{}\\Vortex\\downloads\\nierreplicant", appdata))
-    } else {
-        None
-    };
+    super::game_defs::load_default_profiles(base_data_dir)
+}
 
-    vec![
-        GameProfile {
-            id: "nier_automata".to_string(),
-            name: "NieR: Automata".to_string(),
-            icon: "Sword".to_string(),
-            banner_color: "#d4b26f".to_string(),
-            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/524220/header.jpg".to_string()),
-            steam_app_id: Some(524220),
-            process_names: vec!["NieRAutomata.exe".to_string()],
-            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata".to_string(),
-            direct_executable: None,
-            vortex_downloads: default_vortex_nier,
-            library_path: base_data_dir.join("library").join("nier_automata").to_string_lossy().to_string(),
-            categories: vec![
-                GameCategory {
-                    id: "2B".to_string(),
-                    label: "2B Outfits".to_string(),
-                    target_dir: "data/pl".to_string(),
-                    file_patterns: vec!["pl000d.*".to_string(), "pl0000.*".to_string(), "pl001d.*".to_string(), "pl0010.*".to_string()],
-                    primary_file: "pl000d.dtt".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "A2".to_string(),
-                    label: "A2 Outfits".to_string(),
-                    target_dir: "data/pl".to_string(),
-                    file_patterns: vec!["pl010d.*".to_string(), "pl0100.*".to_string(), "pl011d.*".to_string(), "pl0110.*".to_string()],
-                    primary_file: "pl010d.dtt".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "9S".to_string(),
-                    label: "9S Outfits".to_string(),
-                    target_dir: "data/pl".to_string(),
-                    file_patterns: vec!["pl020d.*".to_string(), "pl0200.*".to_string(), "pl021d.*".to_string(), "pl0210.*".to_string()],
-                    primary_file: "pl020d.dtt".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "Weapon".to_string(),
-                    label: "Armas".to_string(),
-                    target_dir: "data/wp".to_string(),
-                    file_patterns: vec!["wp*.*".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "ReShade".to_string(),
-                    label: "ReShade Presets".to_string(),
-                    target_dir: "".to_string(),
-                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string()],
-                    primary_file: "ReShade.ini".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "Texture".to_string(),
-                    label: "HD Texturas (Special K)".to_string(),
-                    target_dir: "SK_Res/inject/textures/NieRAutomata.exe".to_string(),
-                    file_patterns: vec!["*.dds".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Plugins".to_string(),
-                    label: "Plugins (WAX / LodMod / Limit Break)".to_string(),
-                    target_dir: "".to_string(),
-                    file_patterns: vec![
-                        "LodMod.*".to_string(),
-                        "wax.*".to_string(),
-                        "wax/*.*".to_string(),
-                        "NieRAutomata.exe".to_string(),
-                        "xinput1_4.dll".to_string(),
-                        "dinput8.dll".to_string(),
-                        "dxgi.dll".to_string(),
-                        "*.asi".to_string(),
-                    ],
-                    primary_file: "LodMod.ini".to_string(),
-                    slot_based: false,
-                },
-            ],
-            safe_reset_targets: vec![
-                "data/pl/pl0*.*".to_string(),
-                "data/wp/wp*.*".to_string(),
-                "LodMod.*".to_string(),
-                "wax.*".to_string(),
-                "wax/*.*".to_string(),
-                "xinput1_4.dll".to_string(),
-                "dinput8.dll".to_string(),
-                "dxgi.dll".to_string(),
-            ],
-            supports_reshade: true,
-            supports_vortex_bridge: true,
-            is_installed: false,
-        },
-        GameProfile {
-            id: "nier_replicant".to_string(),
-            name: "NieR Replicant ver.1.22474487139...".to_string(),
-            icon: "BookOpen".to_string(),
-            banner_color: "#7e9a9a".to_string(),
-            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/1113560/header.jpg".to_string()),
-            steam_app_id: Some(1113560),
-            process_names: vec![
-                "NieR Replicant ver.1.22474487139.exe".to_string(),
-                "NieRReplicant.exe".to_string(),
-                "NieR Replicant.exe".to_string(),
-            ],
-            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieR Replicant ver.1.22474487139".to_string(),
-            direct_executable: None,
-            vortex_downloads: default_vortex_replicant,
-            library_path: base_data_dir.join("library").join("nier_replicant").to_string_lossy().to_string(),
-            categories: vec![
-                GameCategory {
-                    id: "Chr".to_string(),
-                    label: "Personajes & Trajes".to_string(),
-                    target_dir: "data/chr".to_string(),
-                    file_patterns: vec!["*.arc".to_string(), "*.dat".to_string(), "*.dtt".to_string(), "*.bxon".to_string(), "*.*".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Weapon".to_string(),
-                    label: "Armas".to_string(),
-                    target_dir: "data/wp".to_string(),
-                    file_patterns: vec!["wp*.*".to_string(), "*.arc".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Pl".to_string(),
-                    label: "Animaciones (PL)".to_string(),
-                    target_dir: "data/pl".to_string(),
-                    file_patterns: vec!["pl*.*".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Data".to_string(),
-                    label: "Archivos Data (ARC)".to_string(),
-                    target_dir: "data".to_string(),
-                    file_patterns: vec!["*.arc".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "ReShade".to_string(),
-                    label: "ReShade Presets".to_string(),
-                    target_dir: "".to_string(),
-                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string()],
-                    primary_file: "ReShade.ini".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "Texture".to_string(),
-                    label: "HD Texturas (Special K)".to_string(),
-                    target_dir: "SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe".to_string(),
-                    file_patterns: vec!["*.dds".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Plugins".to_string(),
-                    label: "Plugins & Fixes (Special K)".to_string(),
-                    target_dir: "".to_string(),
-                    file_patterns: vec!["dxgi.dll".to_string(), "dinput8.dll".to_string(), "*.asi".to_string(), "*.dll".to_string(), "*.ini".to_string()],
-                    primary_file: "dxgi.ini".to_string(),
-                    slot_based: false,
-                },
-            ],
-            safe_reset_targets: vec![
-                "data/chr/*.*".to_string(),
-                "data/pl/*.*".to_string(),
-                "data/wp/*.*".to_string(),
-                "SK_Res/inject/textures/NieR Replicant*/*.*".to_string(),
-                "dxgi.dll".to_string(),
-                "dinput8.dll".to_string(),
-                "*.asi".to_string(),
-            ],
-            supports_reshade: true,
-            supports_vortex_bridge: true,
-            is_installed: false,
-        },
-        GameProfile {
-            id: "silksong".to_string(),
-            name: "Hollow Knight: Silksong".to_string(),
-            icon: "Bug".to_string(),
-            banner_color: "#e74c3c".to_string(),
-            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/1030300/header.jpg".to_string()),
-            steam_app_id: Some(1030300),
-            process_names: vec!["Silksong.exe".to_string(), "Hollow Knight.exe".to_string()],
-            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight".to_string(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::catalog::{GameCatalog, ModItem};
+
+    #[test]
+    fn load_profiles_deduplicates_custom_and_official_stellar_blade_preserving_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let defs_dir = dir.path().join("game_defs");
+        std::fs::create_dir_all(&defs_dir).unwrap();
+        std::fs::write(
+            defs_dir.join("mock_unreal.toml"),
+            r#"
+id = "mock_unreal_game"
+name = "Mock Unreal Game"
+nexus_domain = "mockunreal"
+engine = "unreal"
+steam_app_id = 9999998
+process_names = ["Mock-Win64-Shipping.exe"]
+safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
+"#,
+        )
+        .unwrap();
+
+        let game_dir = dir.path().join("Games").join("MockUnreal");
+        std::fs::create_dir_all(&game_dir).unwrap();
+
+        let custom = GameProfile {
+            id: "mock_unreal__12345".to_string(),
+            name: "Mock Unreal™".to_string(),
+            nexus_domain: None,
+            engine: GameEngineKind::Generic,
+            icon: "Gamepad2".to_string(),
+            banner_color: "#3498db".to_string(),
+            banner_image: None,
+            steam_app_id: Some(9999998),
+            process_names: vec![],
+            game_path: game_dir.to_string_lossy().to_string(),
             direct_executable: None,
             vortex_downloads: None,
-            library_path: base_data_dir.join("library").join("silksong").to_string_lossy().to_string(),
-            categories: vec![
-                GameCategory {
-                    id: "Mods".to_string(),
-                    label: "Mods Generales".to_string(),
-                    target_dir: "Mods".to_string(),
-                    file_patterns: vec!["*.dll".to_string(), "*.zip".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-            ],
-            safe_reset_targets: vec![
-                "Mods/*.*".to_string(),
-            ],
+            library_path: dir
+                .path()
+                .join("library")
+                .join("mock_unreal__12345")
+                .to_string_lossy()
+                .to_string(),
+            categories: vec![],
+            safe_reset_targets: vec![],
             supports_reshade: false,
             supports_vortex_bridge: false,
-            is_installed: false,
-        },
-        GameProfile {
-            id: "alice_madness_returns".to_string(),
-            name: "Alice: Madness Returns".to_string(),
-            icon: "Sparkles".to_string(),
-            banner_color: "#b03a2e".to_string(),
-            banner_image: Some("https://cdn.cloudflare.steamstatic.com/steam/apps/19680/header.jpg".to_string()),
-            steam_app_id: Some(19680),
-            process_names: vec!["AliceMadnessReturns.exe".to_string()],
-            game_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Alice Madness Returns".to_string(),
-            direct_executable: Some("Binaries\\Win32\\AliceMadnessReturns.exe".to_string()),
+            is_installed: true,
+        };
+        let mut official = get_default_profiles(dir.path())
+            .into_iter()
+            .find(|p| p.id == "mock_unreal_game")
+            .unwrap();
+        official.game_path = String::new();
+
+        save_profiles(dir.path(), &[custom, official]).unwrap();
+
+        let loaded = load_profiles(dir.path());
+        let matched: Vec<_> = loaded
+            .iter()
+            .filter(|p| p.steam_app_id == Some(9999998))
+            .collect();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "mock_unreal_game");
+        assert_eq!(matched[0].game_path, game_dir.to_string_lossy());
+        assert_eq!(matched[0].nexus_domain.as_deref(), Some("mockunreal"));
+        assert!(matched[0].is_installed);
+    }
+
+    #[test]
+    fn dismissed_default_profile_is_not_readded_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = load_profiles(dir.path());
+        assert!(initial.iter().any(|p| p.id == "alice_madness_returns"));
+
+        let filtered: Vec<_> = initial
+            .into_iter()
+            .filter(|p| p.id != "alice_madness_returns")
+            .collect();
+        save_profiles(dir.path(), &filtered).unwrap();
+        mark_profile_dismissed(dir.path(), "alice_madness_returns");
+
+        let reloaded = load_profiles(dir.path());
+        assert!(!reloaded.iter().any(|p| p.id == "alice_madness_returns"));
+
+        unmark_profile_dismissed(dir.path(), "alice_madness_returns");
+        let restored = load_profiles(dir.path());
+        assert!(restored.iter().any(|p| p.id == "alice_madness_returns"));
+    }
+
+    #[test]
+    fn load_profiles_preserves_custom_profile_when_it_has_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("Games").join("StellarBlade");
+        std::fs::create_dir_all(&game_dir).unwrap();
+
+        let lib_dir = dir.path().join("library").join("stellar_blade__999");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let mut cat = GameCatalog::default();
+        cat.add_or_update(ModItem {
+            name: "Eve Suit".to_string(),
+            category: "Mods".to_string(),
+            path: lib_dir.join("Mods/Eve Suit").to_string_lossy().to_string(),
+            ..Default::default()
+        });
+        cat.save(&lib_dir.join("catalog.json")).unwrap();
+
+        let custom = GameProfile {
+            id: "stellar_blade__999".to_string(),
+            name: "Stellar Blade™".to_string(),
+            nexus_domain: None,
+            engine: GameEngineKind::Generic,
+            icon: "Gamepad2".to_string(),
+            banner_color: "#3498db".to_string(),
+            banner_image: None,
+            steam_app_id: Some(3489700),
+            process_names: vec![],
+            game_path: game_dir.to_string_lossy().to_string(),
+            direct_executable: None,
             vortex_downloads: None,
-            library_path: base_data_dir.join("library").join("alice_madness_returns").to_string_lossy().to_string(),
-            categories: vec![
-                GameCategory {
-                    id: "Packages".to_string(),
-                    label: "Paquetes & Modelos (UPK)".to_string(),
-                    target_dir: "AliceGame/CookedPC".to_string(),
-                    file_patterns: vec!["*.upk".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "Config".to_string(),
-                    label: "Configuraciones & Fixes (INI)".to_string(),
-                    target_dir: "AliceGame/Config".to_string(),
-                    file_patterns: vec!["*.ini".to_string()],
-                    primary_file: "DefaultEngine.ini".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "TexMod".to_string(),
-                    label: "Skins & Texturas (TexMod / TPF)".to_string(),
-                    target_dir: "Binaries/Win32".to_string(),
-                    file_patterns: vec!["*.tpf".to_string(), "*.def".to_string(), "TexMod.exe".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-                GameCategory {
-                    id: "ReShade".to_string(),
-                    label: "ReShade Presets".to_string(),
-                    target_dir: "Binaries/Win32".to_string(),
-                    file_patterns: vec!["*.ini".to_string(), "*.fx".to_string(), "d3d9.dll".to_string(), "dxgi.dll".to_string()],
-                    primary_file: "ReShade.ini".to_string(),
-                    slot_based: true,
-                },
-                GameCategory {
-                    id: "Plugins".to_string(),
-                    label: "Parches & Mods (Binaries)".to_string(),
-                    target_dir: "Binaries/Win32".to_string(),
-                    file_patterns: vec!["*.dll".to_string(), "*.asi".to_string(), "*.exe".to_string()],
-                    primary_file: "".to_string(),
-                    slot_based: false,
-                },
-            ],
-            safe_reset_targets: vec![
-                "AliceGame/CookedPC/*.*".to_string(),
-                "AliceGame/CookedPC/**".to_string(),
-                "AliceGame/Config/*.ini".to_string(),
-                "Binaries/Win32/d3d9.dll".to_string(),
-                "Binaries/Win32/dxgi.dll".to_string(),
-                "Binaries/Win32/dxgi.dll.disabled".to_string(),
-                "Binaries/Win32/d3d11.dll".to_string(),
-                "Binaries/Win32/ReShade.ini".to_string(),
-                "Binaries/Win32/*.asi".to_string(),
-                "Binaries/Win32/*.tpf".to_string(),
-                "Binaries/Win32/*.def".to_string(),
-                "Binaries/Win32/TexMod.exe".to_string(),
-                "Binaries/Win32/*.fx".to_string(),
-                "Binaries/Win32/reshade-shaders/*".to_string(),
-                "Binaries/Win32/reshade-shaders/**".to_string(),
-            ],
-            supports_reshade: true,
+            library_path: lib_dir.to_string_lossy().to_string(),
+            categories: vec![],
+            safe_reset_targets: vec![],
+            supports_reshade: false,
             supports_vortex_bridge: false,
-            is_installed: false,
-        },
-    ]
+            is_installed: true,
+        };
+        save_profiles(dir.path(), &[custom]).unwrap();
+
+        let loaded = load_profiles(dir.path());
+        let sb_profiles: Vec<_> = loaded
+            .iter()
+            .filter(|p| p.steam_app_id == Some(3489700))
+            .collect();
+        assert_eq!(sb_profiles.len(), 1);
+        assert_eq!(sb_profiles[0].id, "stellar_blade__999");
+        assert_eq!(sb_profiles[0].nexus_domain.as_deref(), Some("stellarblade"));
+        assert_eq!(sb_profiles[0].engine, GameEngineKind::Unreal);
+    }
 }

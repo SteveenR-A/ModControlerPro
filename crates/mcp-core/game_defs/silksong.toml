@@ -1,0 +1,21 @@
+id = "silksong"
+name = "Hollow Knight: Silksong"
+nexus_domain = "hollowknightsilksong"
+engine = "unity"
+icon = "Bug"
+banner_color = "#e74c3c"
+banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/1030300/header.jpg"
+steam_app_id = 1030300
+process_names = ["Silksong.exe", "Hollow Knight.exe"]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight"
+supports_reshade = false
+supports_vortex_bridge = false
+safe_reset_targets = ["Mods/*.*"]
+
+[[categories]]
+id = "Mods"
+label = "Mods Generales"
+target_dir = "Mods"
+file_patterns = ["*.dll", "*.zip"]
+primary_file = ""
+slot_based = false

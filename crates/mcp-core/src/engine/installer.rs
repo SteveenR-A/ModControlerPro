@@ -56,7 +56,20 @@ impl ModInstaller {
         category: &str,
         name: &str,
     ) -> Result<ActivationPreview, AppError> {
-        Self::ensure_game_not_running(profile)?;
+        Self::preview_activation_with_cache(profile, catalog, category, name, None, false)
+    }
+
+    pub fn preview_activation_with_cache(
+        profile: &GameProfile,
+        catalog: &GameCatalog,
+        category: &str,
+        name: &str,
+        cache: Option<&super::hash_cache::HashCache>,
+        skip_process_check: bool,
+    ) -> Result<ActivationPreview, AppError> {
+        if !skip_process_check {
+            Self::ensure_game_not_running(profile)?;
+        }
         let item = catalog
             .categories
             .get(category)
@@ -78,7 +91,7 @@ impl ModInstaller {
                         "blocked",
                         format!("Pertenece a {}. Desactívalo primero.", old.mod_name),
                     )
-                } else if target.is_file() && Self::hash(&target)? != old.hash {
+                } else if target.is_file() && Self::hash_with_cache(&target, cache)? != old.hash {
                     (
                         "blocked",
                         "Archivo modificado fuera de la aplicación; se conservará.".into(),
@@ -90,7 +103,7 @@ impl ModInstaller {
                     )
                 }
             } else if target.is_file() {
-                let same = Self::hash(&target)? == Self::hash(source)?;
+                let same = Self::hash_with_cache(&target, cache)? == Self::hash_with_cache(source, cache)?;
                 let config = target
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
@@ -124,7 +137,7 @@ impl ModInstaller {
                 && !plan.contains_key(relative)
             {
                 let mut changes = Changes::new();
-                let result = Self::removal(profile, relative, old, &mut changes);
+                let result = Self::removal_with_cache(profile, relative, old, &mut changes, cache);
                 files.push(ActivationFile { path: relative.clone(), action: if result.is_ok() { "remove" } else { "blocked" }.into(), detail: result.err().map(|e| e.to_string()).unwrap_or_else(|| format!("Se retirará el archivo gestionado de {} y se recuperará su respaldo si existe.", old.mod_name)) });
             }
         }
@@ -326,10 +339,13 @@ impl ModInstaller {
                     let files: Vec<_> = owned
                         .iter()
                         .filter(|(r, _)| {
-                            component
-                                .files
-                                .iter()
-                                .any(|f| Path::new(f).file_name() == Path::new(r).file_name())
+                            let r_low = r.replace('\\', "/").to_lowercase();
+                            component.files.iter().any(|f| {
+                                let f_low = f.replace('\\', "/").to_lowercase();
+                                r_low == f_low
+                                    || r_low.ends_with(&format!("/{f_low}"))
+                                    || Path::new(f).file_name() == Path::new(r).file_name()
+                            })
                         })
                         .collect();
                     component.is_active =
@@ -337,6 +353,18 @@ impl ModInstaller {
                 }
             }
         }
+    }
+
+    fn hash_with_cache(
+        path: &Path,
+        cache: Option<&super::hash_cache::HashCache>,
+    ) -> Result<String, AppError> {
+        if let Some(c) = cache {
+            if let Some(h) = c.get_hash(path) {
+                return Ok(h);
+            }
+        }
+        Self::hash(path)
     }
 
     fn hash(path: &Path) -> Result<String, AppError> {
@@ -381,16 +409,59 @@ impl ModInstaller {
             "steam_api64.dll",
             "gameassembly.dll",
             "unityplayer.dll",
+            "turbojpeg.dll",
+            "crs-client.dll",
+            "d3d12core.dll",
+            "d3dcompiler_47.dll",
+            "d3dcompiler_43.dll",
+            "tbb.dll",
+            "tbbmalloc.dll",
+            "openimagedenoise.dll",
+            "embree3.dll",
+            "embree4.dll",
+            "dstorage.dll",
+            "dstoragecore.dll",
+            "crashpad_handler.exe",
         ]
         .contains(&name.as_str())
         {
+            return true;
+        }
+        const PROTECTED_DLL_PREFIXES: &[&str] = &[
+            "eossdk",
+            "amd_fidelityfx",
+            "amd_ags",
+            "nvngx",
+            "sl.",
+            "libxess",
+            "xess",
+            "oo2core_",
+            "fmod",
+            "wwise",
+            "xaudio",
+            "gfsdk",
+            "libssl",
+            "libcrypto",
+            "msvcp140",
+            "vcruntime140",
+            "api-ms-win-",
+            "d3dcompiler_",
+            "sentry",
+            "crashpad",
+            "gameoverlayrenderer",
+            "steamclient",
+            "tier0",
+            "vstdlib",
+            "bink2",
+        ];
+        if name.ends_with(".dll") && PROTECTED_DLL_PREFIXES.iter().any(|p| name.starts_with(p)) {
             return true;
         }
         name.ends_with(".pak")
             && !relative
                 .to_lowercase()
                 .split('/')
-                .any(|s| s == "~mods" || s == "mods" || s == "mod")
+                .any(|s| s == "~mods" || s == "mods" || s == "mod" || s == "logicmods")
     }
 
     fn allowed_reset(profile: &GameProfile, relative: &str) -> bool {
@@ -411,7 +482,7 @@ impl ModInstaller {
             || relative.ends_with(".def")
             || relative
                 .split('/')
-                .any(|part| part == "mods" || part == "~mods" || part == "mod")
+                .any(|part| part == "mods" || part == "~mods" || part == "mod" || part == "logicmods")
     }
 
     /// Variants overlay common files; unselected variant directories are never deployed.
@@ -440,10 +511,18 @@ impl ModInstaller {
                 .replace('\\', "/");
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if name.starts_with("preview.")
+                || name.starts_with("preview_")
+                || name.starts_with("gallery_")
                 || [".bak", ".orig", ".backup", ".tmp"]
                     .iter()
                     .any(|x| name.ends_with(x))
             {
+                continue;
+            }
+            if item.preview_images.iter().any(|img| {
+                let img_norm = img.replace('\\', "/");
+                img_norm == rel || img_norm.ends_with(&format!("/{rel}"))
+            }) {
                 continue;
             }
             if item
@@ -493,11 +572,33 @@ impl ModInstaller {
         let mut plan = BTreeMap::new();
         for (relative, source) in Self::source_files(item)? {
             let name = source.file_name().unwrap_or_default().to_string_lossy();
-            let component = item.components.iter().find(|c| {
-                c.files
-                    .iter()
-                    .any(|f| Path::new(f).file_name() == source.file_name())
-            });
+            let rel_norm = relative.replace('\\', "/");
+            if matches!(profile.engine, super::profiles::GameEngineKind::Unreal) {
+                let name_low = name.to_lowercase();
+                if name_low.ends_with(".png")
+                    || name_low.ends_with(".jpg")
+                    || name_low.ends_with(".jpeg")
+                    || name_low.ends_with(".webp")
+                    || name_low.ends_with(".bmp")
+                {
+                    continue;
+                }
+            }
+            let component = item
+                .components
+                .iter()
+                .find(|c| {
+                    c.files
+                        .iter()
+                        .any(|f| f.replace('\\', "/").eq_ignore_ascii_case(&rel_norm))
+                })
+                .or_else(|| {
+                    item.components.iter().find(|c| {
+                        c.files
+                            .iter()
+                            .any(|f| Path::new(f).file_name() == source.file_name())
+                    })
+                });
             if component.is_some_and(|c| !c.is_active) {
                 continue;
             }
@@ -547,11 +648,12 @@ impl ModInstaller {
         Ok(plan)
     }
 
-    fn removal(
+    fn removal_with_cache(
         profile: &GameProfile,
         relative: &str,
         d: &Deployment,
         changes: &mut Changes,
+        cache: Option<&super::hash_cache::HashCache>,
     ) -> Result<(), AppError> {
         if Self::protected(profile, relative) {
             return Ok(());
@@ -561,7 +663,7 @@ impl ModInstaller {
         if !target.exists() {
             return Ok(());
         }
-        if !target.is_file() || Self::hash(&target)? != d.hash {
+        if !target.is_file() || Self::hash_with_cache(&target, cache)? != d.hash {
             return Err(AppError::Custom(format!("El archivo {relative} cambió fuera de la aplicación; se conserva para evitar pérdida de datos.")));
         }
         changes.insert(relative.into(), d.original.as_ref().map(PathBuf::from));
@@ -658,9 +760,6 @@ impl ModInstaller {
             }
             return Err(error);
         }
-        if !index.is_empty() {
-            let _ = backup.keep();
-        }
         Ok(())
     }
 
@@ -687,7 +786,20 @@ impl ModInstaller {
         category: &str,
         mod_name: &str,
     ) -> Result<InstallResult, AppError> {
-        Self::ensure_game_not_running(profile)?;
+        Self::activate_mod_with_cache(profile, catalog, category, mod_name, None, false)
+    }
+
+    pub fn activate_mod_with_cache(
+        profile: &GameProfile,
+        catalog: &GameCatalog,
+        category: &str,
+        mod_name: &str,
+        cache: Option<&super::hash_cache::HashCache>,
+        skip_process_check: bool,
+    ) -> Result<InstallResult, AppError> {
+        if !skip_process_check {
+            Self::ensure_game_not_running(profile)?;
+        }
         let item = catalog
             .categories
             .get(category)
@@ -708,14 +820,14 @@ impl ModInstaller {
             .map(|(r, d)| (r.clone(), d.clone()))
             .collect();
         for (relative, d) in previous {
-            Self::removal(profile, &relative, &d, &mut changes)?;
+            Self::removal_with_cache(profile, &relative, &d, &mut changes, cache)?;
             deployments.remove(&relative);
         }
         for (relative, source) in &plan {
             let (target, _) =
                 checked_join_case_insensitive(&profile.get_active_game_dir(), relative)?;
             let old = original_deployments.get(relative);
-            let hash = Self::hash(source)?;
+            let hash = Self::hash_with_cache(source, cache)?;
             if let Some(old) = old {
                 if old.category != category || (!slot && old.mod_name != mod_name) {
                     return Err(AppError::Custom(format!(
@@ -723,13 +835,13 @@ impl ModInstaller {
                         old.mod_name
                     )));
                 }
-                if target.is_file() && Self::hash(&target)? != old.hash {
+                if target.is_file() && Self::hash_with_cache(&target, cache)? != old.hash {
                     return Err(AppError::Custom(format!(
                         "Archivo modificado externamente: {relative}"
                     )));
                 }
             } else if target.is_file()
-                && (Self::hash(&target)? != hash || !Self::temporary_target(relative))
+                && (Self::hash_with_cache(&target, cache)? != hash || !Self::temporary_target(relative))
                 && !target
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
@@ -740,7 +852,7 @@ impl ModInstaller {
             let original = if let Some(old) = old {
                 old.original.clone()
             } else if target.is_file()
-                && (!Self::temporary_target(relative) || Self::hash(&target)? != hash)
+                && (!Self::temporary_target(relative) || Self::hash_with_cache(&target, cache)? != hash)
             {
                 Self::original_backup(profile, &target)?
             } else {
@@ -799,7 +911,7 @@ impl ModInstaller {
                     Deployment {
                         category: category.into(),
                         mod_name: mod_name.into(),
-                        hash: Self::hash(&staged)?,
+                        hash: Self::hash_with_cache(&staged, cache)?,
                         original,
                     },
                 );
@@ -821,7 +933,20 @@ impl ModInstaller {
         category: &str,
         mod_name: &str,
     ) -> Result<InstallResult, AppError> {
-        Self::ensure_game_not_running(profile)?;
+        Self::deactivate_mod_with_cache(profile, catalog, category, mod_name, None, false)
+    }
+
+    pub fn deactivate_mod_with_cache(
+        profile: &GameProfile,
+        catalog: &GameCatalog,
+        category: &str,
+        mod_name: &str,
+        cache: Option<&super::hash_cache::HashCache>,
+        skip_process_check: bool,
+    ) -> Result<InstallResult, AppError> {
+        if !skip_process_check {
+            Self::ensure_game_not_running(profile)?;
+        }
         let mut deployments = Self::load_deployments(profile)?;
         let mut changes = Changes::new();
         let owned: Vec<_> = deployments
@@ -831,7 +956,7 @@ impl ModInstaller {
             .collect();
         let had_owned = !owned.is_empty();
         for (relative, d) in owned {
-            Self::removal(profile, &relative, &d, &mut changes)?;
+            Self::removal_with_cache(profile, &relative, &d, &mut changes, cache)?;
             deployments.remove(&relative);
         }
         // Legacy/adopted entries require an exact source hash before removing a file.
@@ -859,7 +984,7 @@ impl ModInstaller {
                             &relative,
                         )?;
                         if target.is_file()
-                            && Self::hash(&target)? == Self::hash(&source)?
+                            && Self::hash_with_cache(&target, cache)? == Self::hash_with_cache(&source, cache)?
                             && Self::allowed_reset(profile, &relative)
                         {
                             changes.insert(relative, None);
@@ -902,7 +1027,7 @@ impl ModInstaller {
             .map(|(r, d)| (r.clone(), d.clone()))
             .collect();
         for (relative, d) in owned {
-            Self::removal(profile, &relative, &d, &mut changes)?;
+            Self::removal_with_cache(profile, &relative, &d, &mut changes, None)?;
             deployments.remove(&relative);
         }
         // Loose mods are only discovered in explicit temporary roots, never the game root.
@@ -923,10 +1048,11 @@ impl ModInstaller {
                 || root_low.starts_with("data/chr")
                 || root_low.starts_with("sk_res/")
                 || root.eq_ignore_ascii_case("Binaries/Win32")
+                || root_low.ends_with("binaries/win64")
                 || root.eq_ignore_ascii_case("AliceGame/Config")
                 || root_low
                     .split('/')
-                    .any(|s| s == "mods" || s == "~mods" || s == "mod"))
+                    .any(|s| s == "mods" || s == "~mods" || s == "mod" || s == "logicmods"))
             {
                 continue;
             }
@@ -977,5 +1103,52 @@ impl ModInstaller {
         }
         Self::apply(profile, &changes, &deployments)?;
         Ok(InstallResult { success: true, message: format!("Restauración segura completada: {} archivos retirados o restaurados. Los archivos externos protegidos se conservan.", changes.len()), files_affected: changes.len(), is_vortex_link_overwritten: false })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::game_defs::load_default_profiles;
+
+    #[test]
+    fn stellar_blade_safe_vanilla_reset_preserves_base_game_files() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .expect("stellar_blade profile");
+        profile.game_path = game_dir.path().to_string_lossy().to_string();
+
+        let base_pak = game_dir
+            .path()
+            .join("SB/Content/Paks/SB-WindowsNoEditor.pak");
+        let base_exe = game_dir
+            .path()
+            .join("SB/Binaries/Win64/SB-Win64-Shipping.exe");
+        let mod_pak = game_dir
+            .path()
+            .join("SB/Content/Paks/~mods/EveSuit_P.pak");
+        let logic_pak = game_dir
+            .path()
+            .join("SB/Content/Paks/LogicMods/Logic_P.pak");
+        let reshade_ini = game_dir
+            .path()
+            .join("SB/Binaries/Win64/ReShade.ini");
+
+        for file in [&base_pak, &base_exe, &mod_pak, &logic_pak, &reshade_ini] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"test-data").unwrap();
+        }
+
+        let res = ModInstaller::safe_vanilla_reset(&profile).unwrap();
+        assert!(res.success);
+        assert!(base_pak.exists(), "base game .pak must never be removed");
+        assert!(base_exe.exists(), "base game .exe must never be removed");
+        assert!(!mod_pak.exists(), "~mods pak should be removed");
+        assert!(!logic_pak.exists(), "LogicMods pak should be removed");
+        assert!(!reshade_ini.exists(), "ReShade.ini should be removed");
     }
 }

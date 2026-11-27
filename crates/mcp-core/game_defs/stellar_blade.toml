@@ -1,0 +1,60 @@
+id = "stellar_blade"
+name = "Stellar Blade"
+nexus_domain = "stellarblade"
+engine = "unreal"
+icon = "Sparkles"
+banner_color = "#7aa2f7"
+banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/3489700/header.jpg"
+steam_app_id = 3489700
+process_names = ["SB-Win64-Shipping.exe", "SB.exe"]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\StellarBlade"
+direct_executable = "SB/Binaries/Win64/SB-Win64-Shipping.exe"
+supports_reshade = true
+supports_vortex_bridge = false
+safe_reset_targets = [
+  "SB/Content/Paks/~mods/*",
+  "SB/Content/Paks/~mods/**",
+  "SB/Content/Paks/LogicMods/*",
+  "SB/Content/Paks/LogicMods/**",
+  "SB/Binaries/Win64/dxgi.dll",
+  "SB/Binaries/Win64/dxgi.dll.disabled",
+  "SB/Binaries/Win64/d3d11.dll",
+  "SB/Binaries/Win64/ReShade.ini",
+  "SB/Binaries/Win64/*.fx",
+  "SB/Binaries/Win64/reshade-shaders/*",
+  "SB/Binaries/Win64/reshade-shaders/**",
+  "SB/Binaries/Win64/Mods/*",
+  "SB/Binaries/Win64/Mods/**",
+]
+
+[[categories]]
+id = "Paks"
+label = "Trajes, Modelos & Paks (~mods)"
+target_dir = "SB/Content/Paks/~mods"
+file_patterns = ["*.pak", "*.ucas", "*.utoc", "*.sig", "*.json"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "LogicMods"
+label = "LogicMods / Blueprints"
+target_dir = "SB/Content/Paks/LogicMods"
+file_patterns = ["*.pak", "*.ucas", "*.utoc"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "UE4SS"
+label = "Scripts & UE4SS (Win64)"
+target_dir = "SB/Binaries/Win64"
+file_patterns = ["*.dll", "*.lua", "*.ini", "*.asi"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "ReShade"
+label = "ReShade Presets"
+target_dir = "SB/Binaries/Win64"
+file_patterns = ["*.ini", "*.fx", "*.fxh", "dxgi.dll"]
+primary_file = "ReShade.ini"
+slot_based = true

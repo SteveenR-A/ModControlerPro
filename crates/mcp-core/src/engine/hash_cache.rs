@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
@@ -33,6 +34,7 @@ pub struct CacheEntry {
 pub struct HashCache {
     cache_path: PathBuf,
     entries: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    dirty: Arc<AtomicBool>,
 }
 
 impl HashCache {
@@ -50,6 +52,7 @@ impl HashCache {
         Self {
             cache_path,
             entries: Arc::new(RwLock::new(entries)),
+            dirty: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -101,10 +104,18 @@ impl HashCache {
 
         if let Ok(mut guard) = self.entries.write() {
             guard.insert(key, entry);
-            self.save_internal(&guard);
+            self.dirty.store(true, Ordering::Release);
         }
 
         Some(digest)
+    }
+
+    pub fn flush(&self) {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            if let Ok(guard) = self.entries.read() {
+                self.save_internal(&guard);
+            }
+        }
     }
 
     pub fn set_source(&self, file_path: &Path, source: SourceType) {
@@ -112,6 +123,7 @@ impl HashCache {
         if let Ok(mut guard) = self.entries.write() {
             if let Some(entry) = guard.get_mut(&key) {
                 entry.source = source;
+                self.dirty.store(false, Ordering::Release);
                 self.save_internal(&guard);
             }
         }

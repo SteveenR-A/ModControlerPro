@@ -71,27 +71,27 @@ impl AdoptionEngine {
             let data_pl = resolve_dir_case_insensitive(&game_dir, "data/pl");
 
             if data_chr.exists() {
-                Self::scan_loose_directory(&data_chr, "Chr", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&data_chr, "Chr", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
             if data_wp.exists() {
-                Self::scan_loose_directory(&data_wp, "Weapon", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&data_wp, "Weapon", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
             if data_pl.exists() {
-                Self::scan_loose_directory(&data_pl, "Pl", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&data_pl, "Pl", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
         } else if profile.id == "black_myth_wukong" {
             let mods_dir = resolve_dir_case_insensitive(&game_dir, "b1/Content/Paks/~mods");
             if mods_dir.exists() {
-                Self::scan_loose_directory(&mods_dir, "Paks", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&mods_dir, "Paks", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
         } else if profile.id == "elden_ring" {
             let chr_dir = resolve_dir_case_insensitive(&game_dir, "mod/chr");
             let parts_dir = resolve_dir_case_insensitive(&game_dir, "mod/parts");
             if chr_dir.exists() {
-                Self::scan_loose_directory(&chr_dir, "Chr", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&chr_dir, "Chr", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
             if parts_dir.exists() {
-                Self::scan_loose_directory(&parts_dir, "Parts", &[], &managed_files, &mut groups, &game_dir, profile);
+                Self::scan_loose_directory(&parts_dir, "Parts", &[], &managed_files, &mut groups, &game_dir, profile, false);
             }
         } else if profile.id == "alice_madness_returns" {
             // En Alice: Madness Returns, solo escaneamos archivos no oficiales en Binaries/Win32 (como .tpf de TexMod)
@@ -100,19 +100,35 @@ impl AdoptionEngine {
                 Self::scan_alice_win32(&win32_dir, &managed_files, &mut groups, &game_dir, profile);
             }
         } else {
+            let is_unreal = matches!(profile.engine, super::profiles::GameEngineKind::Unreal);
             for cat in &profile.categories {
                 if !cat.target_dir.is_empty() {
                     let cat_dir = resolve_dir_case_insensitive(&game_dir, &cat.target_dir);
                     if cat_dir.exists() {
-                        Self::scan_loose_directory(
-                            &cat_dir,
-                            &cat.id,
-                            &cat.file_patterns,
-                            &managed_files,
-                            &mut groups,
-                            &game_dir,
-                            profile,
-                        );
+                        let restrict_binaries =
+                            cat.target_dir.to_lowercase().contains("binaries/win");
+                        if is_unreal && !restrict_binaries {
+                            Self::scan_unreal_directory(
+                                &cat_dir,
+                                &cat.id,
+                                &cat.file_patterns,
+                                &managed_files,
+                                &mut groups,
+                                &game_dir,
+                                profile,
+                            );
+                        } else {
+                            Self::scan_loose_directory(
+                                &cat_dir,
+                                &cat.id,
+                                &cat.file_patterns,
+                                &managed_files,
+                                &mut groups,
+                                &game_dir,
+                                profile,
+                                restrict_binaries,
+                            );
+                        }
                     }
                 }
             }
@@ -334,7 +350,33 @@ impl AdoptionEngine {
         }
     }
 
-    fn scan_loose_directory(
+    fn is_allowed_binary_dir_mod(file_name: &str) -> bool {
+        let low = file_name.to_lowercase();
+        if matches!(
+            low.as_str(),
+            "dwmapi.dll"
+                | "ue4ss.dll"
+                | "dinput8.dll"
+                | "dsound.dll"
+                | "version.dll"
+                | "dxgi.dll"
+                | "d3d11.dll"
+                | "d3d9.dll"
+                | "reshade.ini"
+                | "ue4ss-settings.ini"
+                | "texmod.exe"
+        ) {
+            return true;
+        }
+        low.ends_with(".asi")
+            || low.ends_with(".lua")
+            || low.ends_with(".fx")
+            || low.ends_with(".fxh")
+            || low.ends_with(".tpf")
+            || low.ends_with(".def")
+    }
+
+    fn scan_unreal_directory(
         dir: &Path,
         category: &str,
         patterns: &[String],
@@ -343,12 +385,101 @@ impl AdoptionEngine {
         game_dir: &Path,
         profile: &GameProfile,
     ) {
+        let mut pak_clusters: HashMap<String, Vec<UntrackedFile>> = HashMap::new();
+        let mut other_loose: Vec<UntrackedFile> = Vec::new();
+
+        for entry in walkdir::WalkDir::new(dir).max_depth(3).into_iter().flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let fn_low = fn_str.to_lowercase();
+            if managed_files.contains(&fn_low)
+                || Self::is_protected_game_file(fn_str, profile)
+                || !Self::matches_pattern(fn_str, patterns)
+            {
+                continue;
+            }
+            let meta = p.metadata().ok();
+            let size = meta.map(|m| m.len()).unwrap_or(0);
+            let rel = p
+                .strip_prefix(game_dir)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let file = UntrackedFile {
+                file_name: fn_str.to_string(),
+                full_path: p.to_string_lossy().to_string(),
+                size_bytes: size,
+                relative_game_path: rel,
+            };
+
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(fn_str)
+                .to_string();
+            let is_pak_bundle = fn_low.ends_with(".pak")
+                || fn_low.ends_with(".ucas")
+                || fn_low.ends_with(".utoc")
+                || fn_low.ends_with(".sig");
+            if is_pak_bundle {
+                pak_clusters.entry(stem).or_default().push(file);
+            } else {
+                other_loose.push(file);
+            }
+        }
+
+        let mut cluster_list: Vec<_> = pak_clusters.into_iter().collect();
+        cluster_list.sort_by(|a, b| a.0.cmp(&b.0));
+        for (stem, files) in cluster_list {
+            let total_size_bytes: u64 = files.iter().map(|f| f.size_bytes).sum();
+            groups.push(UntrackedModGroup {
+                group_id: format!("unreal_{}_{}", category.to_lowercase(), stem.to_lowercase()),
+                suggested_name: stem,
+                suggested_category: category.to_string(),
+                files,
+                total_size_bytes,
+            });
+        }
+        for file in other_loose {
+            let stem = Path::new(&file.file_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&file.file_name)
+                .to_string();
+            let size = file.size_bytes;
+            groups.push(UntrackedModGroup {
+                group_id: format!("loose_{}", file.file_name.to_lowercase()),
+                suggested_name: stem,
+                suggested_category: category.to_string(),
+                files: vec![file],
+                total_size_bytes: size,
+            });
+        }
+    }
+
+    fn scan_loose_directory(
+        dir: &Path,
+        category: &str,
+        patterns: &[String],
+        managed_files: &HashSet<String>,
+        groups: &mut Vec<UntrackedModGroup>,
+        game_dir: &Path,
+        profile: &GameProfile,
+        restrict_binaries: bool,
+    ) {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() {
                     let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                     let fn_low = fn_str.to_lowercase();
+
+                    if restrict_binaries && !Self::is_allowed_binary_dir_mod(fn_str) {
+                        continue;
+                    }
 
                     if !managed_files.contains(&fn_low)
                         && !Self::is_protected_game_file(fn_str, profile)
@@ -416,10 +547,23 @@ impl AdoptionEngine {
             "apex_destructible_x86.dll", "apex_clothing_legacy_x86.dll", "apex_destructible_legacy_x86.dll",
             "cudart.dll", "cudart32_30_9.dll", "dbghelp.dll", "ogg.dll", "vorbis.dll",
             "vorbisenc.dll", "vorbisfile.dll", "msvcr100.dll", "msvcp100.dll",
-            "msvcr120.dll", "msvcp120.dll", "vcruntime140.dll", "kernel32.dll",
-            "user32.dll", "gdi32.dll", "shell32.dll", "ole32.dll", "d3dx9_43.dll"
+            "msvcr120.dll", "msvcp120.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+            "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll", "ucrtbase.dll",
+            "kernel32.dll", "user32.dll", "gdi32.dll", "shell32.dll", "ole32.dll", "d3dx9_43.dll",
+            "turbojpeg.dll", "crs-client.dll", "d3d12core.dll", "d3dcompiler_47.dll",
+            "d3dcompiler_43.dll", "tbb.dll", "tbbmalloc.dll", "openimagedenoise.dll",
+            "embree3.dll", "embree4.dll", "dstorage.dll", "dstoragecore.dll", "crashpad_handler.exe"
         ];
         if SYSTEM_AND_ENGINE_BINARIES.contains(&lower.as_str()) {
+            return true;
+        }
+        const PROTECTED_DLL_PREFIXES: &[&str] = &[
+            "eossdk", "amd_fidelityfx", "amd_ags", "nvngx", "sl.", "libxess", "xess",
+            "oo2core_", "fmod", "wwise", "xaudio", "gfsdk", "libssl", "libcrypto",
+            "msvcp140", "vcruntime140", "api-ms-win-", "d3dcompiler_", "sentry",
+            "crashpad", "gameoverlayrenderer", "steamclient", "tier0", "vstdlib", "bink2"
+        ];
+        if lower.ends_with(".dll") && PROTECTED_DLL_PREFIXES.iter().any(|p| lower.starts_with(p)) {
             return true;
         }
         if lower.starts_with("default") && lower.ends_with(".ini") {
@@ -429,5 +573,66 @@ impl AdoptionEngine {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::game_defs::load_default_profiles;
+
+    #[test]
+    fn stellar_blade_protects_engine_dlls_and_groups_pak_bundles() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().to_string();
+
+        let win64 = game_dir.path().join("SB/Binaries/Win64");
+        let tilde_mods = game_dir.path().join("SB/Content/Paks/~mods");
+        fs::create_dir_all(&win64).unwrap();
+        fs::create_dir_all(&tilde_mods).unwrap();
+
+        for dll in [
+            "amd_fidelityfx_dx12.dll",
+            "crs-client.dll",
+            "EOSSDK-Win64-Shipping.dll",
+            "turbojpeg.dll",
+        ] {
+            fs::write(win64.join(dll), b"vanilla-dll").unwrap();
+        }
+        fs::write(win64.join("dwmapi.dll"), b"ue4ss-loader").unwrap();
+
+        for ext in ["pak", "ucas", "utoc"] {
+            fs::write(tilde_mods.join(format!("EveSuit_P.{ext}")), b"mod").unwrap();
+        }
+
+        let catalog = GameCatalog::default();
+        let groups = AdoptionEngine::scan_untracked_mods(&profile, &catalog);
+
+        assert!(!groups.iter().any(|g| {
+            g.files.iter().any(|f| {
+                matches!(
+                    f.file_name.as_str(),
+                    "amd_fidelityfx_dx12.dll"
+                        | "crs-client.dll"
+                        | "EOSSDK-Win64-Shipping.dll"
+                        | "turbojpeg.dll"
+                )
+            })
+        }));
+
+        assert!(groups.iter().any(|g| g.suggested_category == "UE4SS"
+            && g.files.iter().any(|f| f.file_name == "dwmapi.dll")));
+
+        let pak_group = groups
+            .iter()
+            .find(|g| g.suggested_category == "Paks" && g.suggested_name == "EveSuit_P")
+            .expect("grouped pak bundle");
+        assert_eq!(pak_group.files.len(), 3);
     }
 }

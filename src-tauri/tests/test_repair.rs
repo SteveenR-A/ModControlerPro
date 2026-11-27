@@ -4,7 +4,7 @@ use std::io::Write;
 use tempfile::tempdir;
 
 use tauri_app_lib::engine::catalog::{GameCatalog, ModItem};
-use tauri_app_lib::engine::profiles::{GameCategory, GameProfile};
+use tauri_app_lib::engine::profiles::{GameCategory, GameEngineKind, GameProfile};
 use tauri_app_lib::engine::repair::ModRepairEngine;
 
 #[test]
@@ -19,6 +19,8 @@ fn test_repair_relocated_strategy() {
     let profile = GameProfile {
         id: "test_game".to_string(),
         name: "Test Game".to_string(),
+        nexus_domain: None,
+        engine: GameEngineKind::Generic,
         icon: "Gamepad".to_string(),
         banner_color: "#123456".to_string(),
         banner_image: None,
@@ -107,6 +109,8 @@ fn test_repair_from_zip_archive_strategy() {
     let profile = GameProfile {
         id: "rpg_game".to_string(),
         name: "RPG Game".to_string(),
+        nexus_domain: None,
+        engine: GameEngineKind::Generic,
         icon: "Shield".to_string(),
         banner_color: "#abcdef".to_string(),
         banner_image: None,

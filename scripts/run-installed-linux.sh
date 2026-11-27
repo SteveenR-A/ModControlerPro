@@ -22,7 +22,7 @@ if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/
     exit 0
   fi
   task_environment=()
-  for task_key in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_DATA_HOME HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS WEBKIT_DISABLE_DMABUF_RENDERER WEBKIT_DISABLE_COMPOSITING_MODE __NV_DISABLE_EXPLICIT_SYNC; do
+  for task_key in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_DATA_HOME HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS __NV_DISABLE_EXPLICIT_SYNC; do
     if [[ -n "${!task_key:-}" ]]; then
       task_environment+=("--setenv=$task_key=${!task_key}")
     fi

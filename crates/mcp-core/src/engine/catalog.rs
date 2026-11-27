@@ -10,6 +10,8 @@ pub struct ModComponent {
     pub category: String,
     pub files: Vec<String>,
     pub is_active: bool,
+    #[serde(default)]
+    pub preview_image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -17,6 +19,8 @@ pub struct ModVariant {
     pub id: String,
     pub name: String,
     pub files: Vec<String>,
+    #[serde(default)]
+    pub preview_image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -36,6 +40,8 @@ pub struct ModItem {
     #[serde(default)]
     pub preview_image: Option<String>,
     #[serde(default)]
+    pub preview_images: Vec<String>,
+    #[serde(default)]
     pub components: Vec<ModComponent>,
     #[serde(default)]
     pub variants: Vec<ModVariant>,
@@ -47,6 +53,20 @@ pub struct ModItem {
     pub preview_hidden: bool,
     #[serde(default)]
     pub preview_revision: u64,
+    #[serde(default)]
+    pub nexus_game_domain: Option<String>,
+    #[serde(default)]
+    pub nexus_mod_id: Option<u64>,
+    #[serde(default)]
+    pub nexus_file_id: Option<u64>,
+    #[serde(default)]
+    pub nexus_version: Option<String>,
+    #[serde(default)]
+    pub nexus_latest_version: Option<String>,
+    #[serde(default)]
+    pub nexus_author: Option<String>,
+    #[serde(default)]
+    pub nexus_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -60,12 +80,17 @@ impl ModItem {
     pub fn library_files(&self) -> impl Iterator<Item = &String> {
         self.files.iter().filter(|file| {
             let normalized = file.replace('\\', "/");
-            !normalized
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_lowercase()
-                .starts_with("preview.")
+            let file_name = normalized.rsplit('/').next().unwrap_or("").to_lowercase();
+            if file_name.starts_with("preview.")
+                || file_name.starts_with("preview_")
+                || file_name.starts_with("gallery_")
+            {
+                return false;
+            }
+            !self.preview_images.iter().any(|img| {
+                let img_norm = img.replace('\\', "/");
+                img_norm == normalized || img_norm.ends_with(&format!("/{normalized}"))
+            })
         })
     }
 
@@ -171,12 +196,7 @@ impl GameCatalog {
                         is_adopted,
                         quarantine_path: quarantine,
                         preview_image,
-                        components: Vec::new(),
-                        variants: Vec::new(),
-                        active_variant_id: None,
-                        imported_at: 0,
-                        preview_hidden: false,
-                        preview_revision: 0,
+                        ..Default::default()
                     },
                 );
             }
@@ -185,33 +205,39 @@ impl GameCatalog {
         return Ok(converted);
     }
 
-    pub fn detect_preview_image(mod_dir: &Path) -> Option<String> {
+    pub fn detect_preview_images(mod_dir: &Path) -> Vec<String> {
         if !mod_dir.exists() || !mod_dir.is_dir() {
-            return None;
+            return Vec::new();
         }
-        let mut images: Vec<_> = fs::read_dir(mod_dir)
-            .ok()?
+        let mut images: Vec<PathBuf> = walkdir::WalkDir::new(mod_dir)
+            .max_depth(3)
+            .into_iter()
             .flatten()
-            .map(|entry| entry.path())
+            .map(|entry| entry.into_path())
             .filter(|path| {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
                 let ext = path
                     .extension()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_lowercase();
                 path.is_file()
-                    && ["preview", "cover", "thumbnail", "screenshot"].contains(&stem.as_str())
                     && ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&ext.as_str())
             })
             .collect();
         images.sort_by_key(|path| {
+            let rel = path
+                .strip_prefix(mod_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase();
             let name = path
                 .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            let stem = path
+                .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_lowercase();
@@ -219,14 +245,27 @@ impl GameCatalog {
                 0
             } else if name.starts_with("preview.") {
                 1
-            } else {
+            } else if stem == "cover" {
                 2
+            } else if stem == "thumbnail" {
+                3
+            } else if stem.starts_with("screenshot") {
+                4
+            } else if stem.starts_with("gallery_") {
+                5
+            } else {
+                6
             };
-            (priority, name)
+            (priority, rel)
         });
         images
-            .first()
+            .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub fn detect_preview_image(mod_dir: &Path) -> Option<String> {
+        Self::detect_preview_images(mod_dir).into_iter().next()
     }
 
     pub fn save(&self, catalog_path: &Path) -> Result<(), std::io::Error> {
@@ -332,8 +371,91 @@ impl GameCatalog {
                 {
                     item.preview_image = Self::detect_preview_image(&p);
                 }
+                if item.preview_images.is_empty()
+                    || item.preview_images.iter().any(|img| !Path::new(img).is_file())
+                {
+                    item.preview_images = Self::detect_preview_images(&p);
+                }
+                if !item.preview_images.is_empty() {
+                    let all_imgs = &item.preview_images;
+                    for comp in &mut item.components {
+                        if comp
+                            .preview_image
+                            .as_ref()
+                            .is_none_or(|img| !Path::new(img).is_file())
+                        {
+                            comp.preview_image = Self::match_subpackage_preview(
+                                &comp.id,
+                                &comp.name,
+                                &comp.files,
+                                all_imgs,
+                            );
+                        }
+                    }
+                    for var in &mut item.variants {
+                        if var
+                            .preview_image
+                            .as_ref()
+                            .is_none_or(|img| !Path::new(img).is_file())
+                        {
+                            var.preview_image = Self::match_subpackage_preview(
+                                &var.id,
+                                &var.name,
+                                &var.files,
+                                all_imgs,
+                            );
+                        }
+                    }
+                }
             }
         }
+    }
+
+    pub fn match_subpackage_preview(
+        id: &str,
+        name: &str,
+        files: &[String],
+        all_images: &[String],
+    ) -> Option<String> {
+        let safe_id: String = id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let explicit_name = format!("preview_{safe_id}.png").to_lowercase();
+        if let Some(found) = all_images
+            .iter()
+            .find(|img| img.to_lowercase().ends_with(&explicit_name))
+        {
+            return Some(found.clone());
+        }
+        let folder_prefixes: Vec<String> = files
+            .iter()
+            .filter_map(|f| {
+                let norm = f.replace('\\', "/");
+                norm.rsplit_once('/').map(|(dir, _)| dir.to_lowercase())
+            })
+            .filter(|d| !d.is_empty())
+            .collect();
+        for dir in &folder_prefixes {
+            if let Some(found) = all_images.iter().find(|img| {
+                let low = img.replace('\\', "/").to_lowercase();
+                low.contains(&format!("/{dir}/"))
+            }) {
+                return Some(found.clone());
+            }
+        }
+        let name_low = name.to_lowercase();
+        if !name_low.is_empty() {
+            if let Some(found) = all_images.iter().find(|img| {
+                Path::new(img)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|st| st.to_lowercase().contains(&name_low))
+            }) {
+                return Some(found.clone());
+            }
+        }
+        None
     }
 
     pub fn reconcile_active_state(

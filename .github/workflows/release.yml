@@ -57,12 +57,12 @@ jobs:
           cp "${{ matrix.bin-path }}" "dist-release/${{ matrix.target-name }}"
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             bundle="dist-release/mod-controler-pro-linux-x64-bundle"
-            mkdir -p "$bundle/scripts" "$bundle/src-tauri/icons"
+            mkdir -p "$bundle/scripts" "$bundle/assets/icons"
             cp "${{ matrix.bin-path }}" "$bundle/mod-controler-pro"
             chmod 755 "$bundle/mod-controler-pro"
             strip --strip-debug "$bundle/mod-controler-pro" || true
             cp scripts/install-linux.sh scripts/run-installed-linux.sh "$bundle/scripts/"
-            cp src-tauri/icons/32x32.png src-tauri/icons/64x64.png src-tauri/icons/128x128.png src-tauri/icons/icon.png "$bundle/src-tauri/icons/"
+            cp assets/icons/32x32.png assets/icons/64x64.png assets/icons/128x128.png assets/icons/icon.png "$bundle/assets/icons/"
             tar -C "$bundle" -czf "dist-release/mod-controler-pro-linux-x64.tar.gz" .
             rm -rf "$bundle"
           fi

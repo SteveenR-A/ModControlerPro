@@ -1,7 +1,9 @@
 pub mod app;
 pub mod command_palette;
+pub mod downloads;
 pub mod inspector;
 pub mod library;
+pub mod nexus;
 pub mod overlays;
 pub mod reshade;
 pub mod settings;

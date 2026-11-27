@@ -106,55 +106,72 @@ impl ModDetector {
             })
             .collect();
 
-        // 1. Análisis heurístico según perfil de juego
-        if profile.id == "nier_automata" {
-            Self::analyze_nier_entries(
-                &norm_entries,
-                &clean_name,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
-        } else if profile.id == "nier_replicant" {
-            Self::analyze_replicant_entries(
-                &norm_entries,
-                &clean_name,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
-        } else if profile.id == "black_myth_wukong" {
-            Self::analyze_wukong_entries(
-                &norm_entries,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
-        } else if profile.id == "elden_ring" {
-            Self::analyze_elden_entries(
-                &norm_entries,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
-        } else if profile.id == "alice_madness_returns" {
-            Self::analyze_alice_entries(
-                &norm_entries,
-                &clean_name,
-                profile,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
-        } else {
-            // Perfil genérico / custom
-            Self::analyze_generic_entries(
-                &norm_entries,
-                profile,
-                &mut category_scores,
-                &mut file_mappings,
-                &mut has_flat_files,
-            );
+        // 1. Análisis heurístico según motor del juego
+        match profile.engine {
+            super::profiles::GameEngineKind::PlatinumNier => {
+                Self::analyze_nier_entries(
+                    &norm_entries,
+                    &clean_name,
+                    &mut category_scores,
+                    &mut file_mappings,
+                    &mut has_flat_files,
+                );
+            }
+            super::profiles::GameEngineKind::PlatinumReplicant => {
+                Self::analyze_replicant_entries(
+                    &norm_entries,
+                    &clean_name,
+                    &mut category_scores,
+                    &mut file_mappings,
+                    &mut has_flat_files,
+                );
+            }
+            super::profiles::GameEngineKind::FromSoft => {
+                Self::analyze_elden_entries(
+                    &norm_entries,
+                    &mut category_scores,
+                    &mut file_mappings,
+                    &mut has_flat_files,
+                );
+            }
+            super::profiles::GameEngineKind::Unreal3 => {
+                Self::analyze_alice_entries(
+                    &norm_entries,
+                    &clean_name,
+                    profile,
+                    &mut category_scores,
+                    &mut file_mappings,
+                    &mut has_flat_files,
+                );
+            }
+            super::profiles::GameEngineKind::Unreal => {
+                Self::analyze_unreal_entries(
+                    &norm_entries,
+                    &clean_name,
+                    profile,
+                    &mut category_scores,
+                    &mut file_mappings,
+                    &mut has_flat_files,
+                );
+            }
+            super::profiles::GameEngineKind::Unity | super::profiles::GameEngineKind::Generic => {
+                if profile.id == "black_myth_wukong" {
+                    Self::analyze_wukong_entries(
+                        &norm_entries,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                } else {
+                    Self::analyze_generic_entries(
+                        &norm_entries,
+                        profile,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                }
+            }
         }
 
         // Determinar categoría primaria con mayor score
@@ -179,7 +196,7 @@ impl ModDetector {
         };
 
         let (components, variants) =
-            Self::detect_components_and_variants(&file_mappings, &norm_entries);
+            Self::detect_components_and_variants(&file_mappings, &norm_entries, profile);
 
         ModProposal {
             archive_path: archive_path.to_string(),
@@ -194,14 +211,64 @@ impl ModDetector {
         }
     }
 
+    fn is_image_filename(filename: &str) -> bool {
+        let l = filename.to_lowercase();
+        l.ends_with(".png")
+            || l.ends_with(".jpg")
+            || l.ends_with(".jpeg")
+            || l.ends_with(".webp")
+            || l.ends_with(".bmp")
+            || l.ends_with(".gif")
+    }
+
+    fn strip_single_wrapper(entries: &[(String, String)]) -> Vec<(String, String)> {
+        let mut root: Option<String> = None;
+        for (norm, _) in entries {
+            let trimmed = norm.trim_start_matches('/');
+            let Some((head, _)) = trimmed.split_once('/') else {
+                root = None;
+                break;
+            };
+            if head.is_empty() {
+                root = None;
+                break;
+            }
+            match &root {
+                Some(r) if !r.eq_ignore_ascii_case(head) => {
+                    root = None;
+                    break;
+                }
+                None => root = Some(head.to_string()),
+                _ => {}
+            }
+        }
+        if let Some(r) = root {
+            let prefix = format!("{r}/");
+            entries
+                .iter()
+                .map(|(norm, fname)| {
+                    let trimmed = norm.trim_start_matches('/');
+                    let stripped = trimmed
+                        .strip_prefix(&prefix)
+                        .unwrap_or(trimmed)
+                        .to_string();
+                    (stripped, fname.clone())
+                })
+                .collect()
+        } else {
+            entries.to_vec()
+        }
+    }
+
     pub fn detect_components_and_variants(
         file_mappings: &[FileMapping],
         entries: &[(String, String)],
+        profile: &GameProfile,
     ) -> (Vec<ModComponent>, Vec<ModVariant>) {
         let mut components: Vec<ModComponent> = Vec::new();
         let mut variants: Vec<ModVariant> = Vec::new();
 
-        // 1. Detección de Componentes (Separación Trajes / Armas)
+        // 1. Detección de Componentes (Separación Trajes / Armas para NieR)
         let mut outfit_files: Vec<String> = Vec::new();
         let mut outfit_cat = "2B".to_string();
         let mut weapon_files: Vec<String> = Vec::new();
@@ -230,6 +297,7 @@ impl ModDetector {
                 category: outfit_cat,
                 files: outfit_files,
                 is_active: true,
+                preview_image: None,
             });
             components.push(ModComponent {
                 id: "comp_weapon".to_string(),
@@ -237,44 +305,148 @@ impl ModDetector {
                 category: "Weapon".to_string(),
                 files: weapon_files,
                 is_active: true,
+                preview_image: None,
             });
         }
 
-        // 2. Detección de Variantes por subcarpetas (ej: "No Skirt", "With Skirt", "Option 1", "Color", etc.)
-        let mut folder_groups: HashMap<String, Vec<String>> = HashMap::new();
-        for (norm, filename) in entries {
-            let parts: Vec<&str> = norm.split('/').collect();
+        // 2. Detección de Variantes o Sub-paquetes modulares por subcarpetas / bundles
+        let stripped = Self::strip_single_wrapper(entries);
+        let mut folder_groups: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for (norm, filename) in &stripped {
+            if Self::is_image_filename(filename) {
+                continue;
+            }
+            let fl = filename.to_lowercase();
+            if fl == "readme.txt" || fl == "readme.md" || fl == "changelog.txt" || fl == "license.txt" {
+                continue;
+            }
+            let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
             if parts.len() >= 2 {
                 let folder = parts[0].trim();
                 let f_low = folder.to_lowercase();
-                if f_low.contains("option")
-                    || f_low.contains("skirt")
-                    || f_low.contains("visor")
-                    || f_low.contains("color")
-                    || f_low.contains("ver")
-                    || f_low.contains("alt")
-                    || f_low.contains("skin")
-                    || f_low.contains("falda")
-                    || f_low.contains("v1")
-                    || f_low.contains("v2")
-                {
-                    folder_groups
-                        .entry(folder.to_string())
-                        .or_default()
-                        .push(filename.clone());
+                if matches!(
+                    f_low.as_str(),
+                    "sb" | "content" | "paks" | "~mods" | "logicmods" | "binaries" | "win64" | "win32" | "ue4ss" | "data" | "mod"
+                ) {
+                    continue;
                 }
+                folder_groups
+                    .entry(folder.to_string())
+                    .or_default()
+                    .push((norm.clone(), filename.clone()));
             }
         }
+
+        let variant_keywords = [
+            "skirt", "color", "ver", "alt", "skin", "falda", "v1", "v2",
+            "with ", "no ", "body",
+        ];
 
         if folder_groups.len() >= 2 {
             let mut sorted_groups: Vec<_> = folder_groups.into_iter().collect();
             sorted_groups.sort_by(|a, b| a.0.cmp(&b.0));
-            for (idx, (folder_name, files)) in sorted_groups.into_iter().enumerate() {
-                variants.push(ModVariant {
-                    id: format!("var_{}", idx),
-                    name: folder_name,
-                    files,
-                });
+
+            let has_variant_keywords = sorted_groups.iter().any(|(folder_name, _)| {
+                let f_low = folder_name.to_lowercase();
+                variant_keywords.iter().any(|kw| f_low.contains(kw))
+            });
+
+            // Check if different folders produce identical filenames (conflicting replacements => Variants)
+            let mut seen_filenames: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut has_filename_collision = false;
+            for (_, items) in &sorted_groups {
+                let mut folder_unique = std::collections::HashSet::new();
+                for (_, fname) in items {
+                    folder_unique.insert(fname.to_lowercase());
+                }
+                for fname in folder_unique {
+                    if !seen_filenames.insert(fname) {
+                        has_filename_collision = true;
+                        break;
+                    }
+                }
+                if has_filename_collision {
+                    break;
+                }
+            }
+
+            if has_variant_keywords || has_filename_collision {
+                for (idx, (folder_name, items)) in sorted_groups.into_iter().enumerate() {
+                    variants.push(ModVariant {
+                        id: format!("var_{idx}"),
+                        name: folder_name,
+                        files: items.into_iter().map(|(_, f)| f).collect(),
+                        preview_image: None,
+                    });
+                }
+            } else if components.is_empty() {
+                let default_cat = profile
+                    .categories
+                    .first()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| "Paks".to_string());
+                for (idx, (folder_name, items)) in sorted_groups.into_iter().enumerate() {
+                    let comp_cat = items
+                        .iter()
+                        .find_map(|(_, fname)| {
+                            let l = fname.to_lowercase();
+                            if l.ends_with(".lua") || l.ends_with(".dll") || l.ends_with(".asi") {
+                                profile
+                                    .categories
+                                    .iter()
+                                    .find(|c| c.id == "UE4SS" || c.id == "Plugins")
+                                    .map(|c| c.id.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_else(|| default_cat.clone());
+                    components.push(ModComponent {
+                        id: format!("pkg_{idx}"),
+                        name: folder_name,
+                        category: comp_cat,
+                        files: items.into_iter().map(|(rel, _)| rel).collect(),
+                        is_active: true,
+                        preview_image: None,
+                    });
+                }
+            }
+        } else if components.is_empty()
+            && matches!(profile.engine, super::profiles::GameEngineKind::Unreal)
+        {
+            // Group flat or single-folder Unreal archives with >= 2 independent .pak stems into toggleable packages
+            let mut pak_bundles: HashMap<String, Vec<String>> = HashMap::new();
+            for m in file_mappings {
+                let l = m.file_name.to_lowercase();
+                if l.ends_with(".pak") || l.ends_with(".ucas") || l.ends_with(".utoc") || l.ends_with(".sig") {
+                    let stem = Path::new(&m.file_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&m.file_name)
+                        .to_string();
+                    pak_bundles.entry(stem).or_default().push(m.file_name.clone());
+                }
+            }
+            if pak_bundles.len() >= 2 {
+                let default_cat = profile
+                    .categories
+                    .iter()
+                    .find(|c| c.id == "Paks")
+                    .or_else(|| profile.categories.first())
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| "Paks".to_string());
+                let mut sorted_bundles: Vec<_> = pak_bundles.into_iter().collect();
+                sorted_bundles.sort_by(|a, b| a.0.cmp(&b.0));
+                for (idx, (stem, files)) in sorted_bundles.into_iter().enumerate() {
+                    components.push(ModComponent {
+                        id: format!("pak_{idx}"),
+                        name: stem.replace('_', " "),
+                        category: default_cat.clone(),
+                        files,
+                        is_active: true,
+                        preview_image: None,
+                    });
+                }
             }
         }
 
@@ -837,6 +1009,208 @@ impl ModDetector {
         }
     }
 
+    fn strip_unreal_prefix<'a>(norm: &'a str, target_dir: &str) -> &'a str {
+        let norm_trimmed = norm.trim_start_matches('/');
+        let norm_low = norm_trimmed.to_lowercase();
+        let target_low = target_dir.trim_matches('/').to_lowercase();
+
+        if !target_low.is_empty() {
+            let needle = format!("{target_low}/");
+            if let Some(pos) = norm_low.find(&needle) {
+                return &norm_trimmed[pos + needle.len()..];
+            }
+        }
+
+        for marker in [
+            "content/paks/~mods/",
+            "content/paks/logicmods/",
+            "paks/~mods/",
+            "paks/logicmods/",
+            "~mods/",
+            "logicmods/",
+            "binaries/win64/",
+        ] {
+            if let Some(pos) = norm_low.find(marker) {
+                return &norm_trimmed[pos + marker.len()..];
+            }
+        }
+
+        norm_trimmed
+    }
+
+    fn analyze_unreal_entries(
+        entries: &[(String, String)],
+        clean_name: &str,
+        profile: &GameProfile,
+        category_scores: &mut HashMap<String, f32>,
+        file_mappings: &mut Vec<FileMapping>,
+        _has_flat_files: &mut bool,
+    ) {
+        let paks_cat = profile
+            .categories
+            .iter()
+            .find(|c| c.id == "Paks" || c.target_dir.to_lowercase().contains("~mods"))
+            .or_else(|| profile.categories.first());
+        let paks_cat_id = paks_cat
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "Paks".to_string());
+        let paks_target = paks_cat
+            .map(|c| c.target_dir.trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "~mods".to_string());
+
+        let logic_cat = profile
+            .categories
+            .iter()
+            .find(|c| c.id == "LogicMods" || c.target_dir.to_lowercase().contains("logicmods"));
+        let logic_cat_id = logic_cat
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| paks_cat_id.clone());
+        let logic_target = logic_cat
+            .map(|c| c.target_dir.trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| paks_target.replace("~mods", "LogicMods"));
+
+        let ue4ss_cat = profile
+            .categories
+            .iter()
+            .find(|c| c.id == "UE4SS" || c.id == "Plugins");
+        let ue4ss_cat_id = ue4ss_cat
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| paks_cat_id.clone());
+        let ue4ss_target = ue4ss_cat
+            .map(|c| c.target_dir.trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Binaries/Win64".to_string());
+
+        let reshade_cat = profile.categories.iter().find(|c| c.id == "ReShade");
+        let reshade_cat_id = reshade_cat
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| ue4ss_cat_id.clone());
+        let reshade_target = reshade_cat
+            .map(|c| c.target_dir.trim_matches('/').to_string())
+            .unwrap_or_default();
+
+        let is_reshade = entries.iter().any(|(_norm, fname)| {
+            let l = fname.to_lowercase();
+            l.ends_with(".fx") || l.ends_with(".fxh") || l == "reshade.ini"
+        }) || clean_name.to_lowercase().contains("reshade");
+
+        if is_reshade {
+            *category_scores.entry(reshade_cat_id).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let l = filename.to_lowercase();
+                let norm_l = norm.to_lowercase();
+                let rel = if l.ends_with(".fx") || l.ends_with(".fxh") {
+                    format!("reshade-shaders/Shaders/{filename}")
+                } else if l.ends_with(".dds")
+                    && (norm_l.contains("reshade") || norm_l.contains("textures"))
+                {
+                    format!("reshade-shaders/Textures/{filename}")
+                } else if l.ends_with(".ini") || l.ends_with(".dll") {
+                    filename.clone()
+                } else {
+                    continue;
+                };
+                let target_relative_path = if reshade_target.is_empty() {
+                    rel
+                } else {
+                    format!("{reshade_target}/{rel}")
+                };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path,
+                    file_name: filename.clone(),
+                });
+            }
+            return;
+        }
+
+        let has_real_mod_files = entries.iter().any(|(norm, fname)| {
+            let l = fname.to_lowercase();
+            let nl = norm.to_lowercase();
+            l.ends_with(".pak")
+                || l.ends_with(".ucas")
+                || l.ends_with(".utoc")
+                || l.ends_with(".sig")
+                || l.ends_with(".lua")
+                || l.ends_with(".dll")
+                || l.ends_with(".asi")
+                || l.ends_with(".json")
+                || nl.contains("ue4ss")
+                || nl.contains("logicmods")
+        });
+
+        for (norm, filename) in entries {
+            let l = filename.to_lowercase();
+            let norm_l = norm.to_lowercase();
+
+            if has_real_mod_files
+                && !norm.contains('/')
+                && (l == "readme.txt"
+                    || l == "readme.md"
+                    || l == "changelog.txt"
+                    || l == "license.txt")
+            {
+                continue;
+            }
+
+            let is_pak_bundle = l.ends_with(".pak")
+                || l.ends_with(".ucas")
+                || l.ends_with(".utoc")
+                || l.ends_with(".sig");
+
+            if norm_l.contains("logicmods/") && is_pak_bundle {
+                *category_scores.entry(logic_cat_id.clone()).or_insert(0.0) += 30.0;
+                let rel = Self::strip_unreal_prefix(norm, &logic_target);
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("{logic_target}/{rel}"),
+                    file_name: filename.clone(),
+                });
+            } else if is_pak_bundle || (l.ends_with(".json") && has_real_mod_files) {
+                *category_scores.entry(paks_cat_id.clone()).or_insert(0.0) += 25.0;
+                let rel = Self::strip_unreal_prefix(norm, &paks_target);
+                let rel_clean = if rel.is_empty() { filename.as_str() } else { rel };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("{paks_target}/{rel_clean}"),
+                    file_name: filename.clone(),
+                });
+            } else if norm_l.contains("ue4ss/")
+                || norm_l.contains("/scripts/")
+                || l.ends_with(".lua")
+                || l.ends_with(".dll")
+                || l.ends_with(".asi")
+                || (l.ends_with(".ini") && (norm_l.contains("ue4ss") || l == "ue4ss-settings.ini"))
+            {
+                *category_scores.entry(ue4ss_cat_id.clone()).or_insert(0.0) += 22.0;
+                let rel = Self::strip_unreal_prefix(norm, &ue4ss_target);
+                let rel_clean = if rel.is_empty() { filename.as_str() } else { rel };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("{ue4ss_target}/{rel_clean}"),
+                    file_name: filename.clone(),
+                });
+            } else if Self::is_image_filename(filename) {
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: filename.clone(),
+                    file_name: filename.clone(),
+                });
+            } else {
+                *category_scores.entry(paks_cat_id.clone()).or_insert(0.0) += 2.0;
+                let rel = Self::strip_unreal_prefix(norm, &paks_target);
+                let rel_clean = if rel.is_empty() { filename.as_str() } else { rel };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: format!("{paks_target}/{rel_clean}"),
+                    file_name: filename.clone(),
+                });
+            }
+        }
+    }
+
     fn analyze_generic_entries(
         entries: &[(String, String)],
         profile: &GameProfile,
@@ -846,6 +1220,7 @@ impl ModDetector {
     ) {
         for (norm, filename) in entries {
             let l = filename.to_lowercase();
+            let norm_l = norm.to_lowercase();
             let mut matched_cat = None;
 
             for cat in &profile.categories {
@@ -865,9 +1240,16 @@ impl ModDetector {
             if let Some(c) = cat {
                 *category_scores.entry(c.id.clone()).or_insert(0.0) += 5.0;
                 let target = if c.target_dir.is_empty() {
-                    filename.clone()
+                    norm.clone()
                 } else {
-                    format!("{}/{}", c.target_dir, filename)
+                    let dir_low = c.target_dir.trim_matches('/').to_lowercase();
+                    if let Some(pos) = norm_l.find(&format!("{dir_low}/")) {
+                        format!("{}/{}", c.target_dir.trim_matches('/'), &norm[pos + dir_low.len() + 1..])
+                    } else if norm_l.starts_with("bepinex/plugins/") && dir_low == "bepinex/plugins" {
+                        norm.clone()
+                    } else {
+                        format!("{}/{}", c.target_dir.trim_matches('/'), filename)
+                    }
                 };
                 file_mappings.push(FileMapping {
                     internal_path: norm.clone(),
@@ -876,5 +1258,129 @@ impl ModDetector {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::game_defs::load_default_profiles;
+
+    fn stellar_blade_profile() -> GameProfile {
+        let dir = tempfile::tempdir().unwrap();
+        load_default_profiles(dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap()
+    }
+
+    #[test]
+    fn analyzes_stellar_blade_paks_logicmods_ue4ss_and_reshade() {
+        let profile = stellar_blade_profile();
+
+        let paks = ModDetector::analyze_entries(
+            &[
+                "SB/Content/Paks/~mods/CustomOutfit/Suit_P.pak".into(),
+                "SB/Content/Paks/~mods/CustomOutfit/Suit_P.ucas".into(),
+                "SB/Content/Paks/~mods/CustomOutfit/Suit_P.utoc".into(),
+                "SB/Content/Paks/~mods/CustomOutfit/suit.json".into(),
+            ],
+            &profile,
+            "/tmp/StellarSuit-1496-1-0.zip",
+        );
+        assert_eq!(paks.primary_category, "Paks");
+        assert!(paks
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Content/Paks/~mods/CustomOutfit/Suit_P.pak"));
+        assert!(paks
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Content/Paks/~mods/CustomOutfit/suit.json"));
+
+        let flat_paks = ModDetector::analyze_entries(
+            &["EveSkin_P.pak".into(), "EveSkin_P.utoc".into(), "EveSkin_P.ucas".into()],
+            &profile,
+            "/tmp/EveSkin.zip",
+        );
+        assert_eq!(flat_paks.primary_category, "Paks");
+        assert!(flat_paks
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Content/Paks/~mods/EveSkin_P.pak"));
+
+        let logic = ModDetector::analyze_entries(
+            &["SB/Content/Paks/LogicMods/CNS_Logic.pak".into()],
+            &profile,
+            "/tmp/CNS.zip",
+        );
+        assert_eq!(logic.primary_category, "LogicMods");
+        assert_eq!(
+            logic.file_mappings[0].target_relative_path,
+            "SB/Content/Paks/LogicMods/CNS_Logic.pak"
+        );
+
+        let ue4ss = ModDetector::analyze_entries(
+            &[
+                "ue4ss/Mods/MyMod/Scripts/main.lua".into(),
+                "dwmapi.dll".into(),
+            ],
+            &profile,
+            "/tmp/ScriptMod.zip",
+        );
+        assert_eq!(ue4ss.primary_category, "UE4SS");
+        assert!(ue4ss
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Binaries/Win64/ue4ss/Mods/MyMod/Scripts/main.lua"));
+
+        let reshade = ModDetector::analyze_entries(
+            &["MyPreset.ini".into(), "Bloom.fx".into()],
+            &profile,
+            "/tmp/StellarReShade.zip",
+        );
+        assert_eq!(reshade.primary_category, "ReShade");
+        assert!(reshade
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Binaries/Win64/MyPreset.ini"));
+        assert!(reshade
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path == "SB/Binaries/Win64/reshade-shaders/Shaders/Bloom.fx"));
+    }
+
+    #[test]
+    fn detects_unreal_multi_packages_and_variants_without_leaking_images() {
+        let profile = stellar_blade_profile();
+
+        let multi_pkg = ModDetector::analyze_entries(
+            &[
+                "MainSuit/SuitA_P.pak".into(),
+                "MainSuit/SuitA_P.ucas".into(),
+                "MainSuit/preview.jpg".into(),
+                "OptionalVisor/Visor_P.pak".into(),
+                "OptionalVisor/preview.png".into(),
+            ],
+            &profile,
+            "/tmp/MultiSuitPack-200-1-0.zip",
+        );
+        assert_eq!(multi_pkg.components.len(), 2);
+        assert!(multi_pkg.variants.is_empty());
+        assert!(!multi_pkg
+            .file_mappings
+            .iter()
+            .any(|m| m.target_relative_path.contains("~mods/preview")));
+
+        let variants = ModDetector::analyze_entries(
+            &[
+                "Color Red/EveSuit_P.pak".into(),
+                "Color Blue/EveSuit_P.pak".into(),
+            ],
+            &profile,
+            "/tmp/ColorPack.zip",
+        );
+        assert_eq!(variants.variants.len(), 2);
+        assert!(variants.components.is_empty());
     }
 }

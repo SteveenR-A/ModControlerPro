@@ -534,21 +534,8 @@ mod tests {
         ModItem {
             name: name.to_string(),
             category: category.to_string(),
-            files: vec![],
-            source_archive: None,
             path: format!("/tmp/{name}"),
-            is_active: false,
-            is_orphaned: false,
-            size_bytes: 0,
-            is_adopted: false,
-            quarantine_path: None,
-            preview_image: None,
-            components: vec![],
-            variants: vec![],
-            active_variant_id: None,
-            imported_at: 0,
-            preview_hidden: false,
-            preview_revision: 0,
+            ..Default::default()
         }
     }
 
@@ -600,6 +587,7 @@ mod tests {
             category: "Skin".into(),
             files: vec![],
             is_active: false,
+            preview_image: None,
         }];
         let mods = [m1, m2];
 

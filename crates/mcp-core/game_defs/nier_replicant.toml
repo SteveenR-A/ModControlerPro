@@ -1,0 +1,82 @@
+id = "nier_replicant"
+name = "NieR Replicant ver.1.22474487139..."
+nexus_domain = "nierreplicant"
+engine = "platinum_replicant"
+icon = "BookOpen"
+banner_color = "#7e9a9a"
+banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/1113560/header.jpg"
+steam_app_id = 1113560
+process_names = [
+  "NieR Replicant ver.1.22474487139.exe",
+  "NieRReplicant.exe",
+  "NieR Replicant.exe",
+]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieR Replicant ver.1.22474487139"
+vortex_subpath = "nierreplicant"
+supports_reshade = true
+supports_vortex_bridge = true
+safe_reset_targets = [
+  "data/chr/*.*",
+  "data/pl/*.*",
+  "data/wp/*.*",
+  "SK_Res/inject/textures/NieR Replicant*/*.*",
+  "dxgi.dll",
+  "dinput8.dll",
+  "*.asi",
+]
+
+[[categories]]
+id = "Chr"
+label = "Personajes & Trajes"
+target_dir = "data/chr"
+file_patterns = ["*.arc", "*.dat", "*.dtt", "*.bxon", "*.*"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Weapon"
+label = "Armas"
+target_dir = "data/wp"
+file_patterns = ["wp*.*", "*.arc"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Pl"
+label = "Animaciones (PL)"
+target_dir = "data/pl"
+file_patterns = ["pl*.*"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Data"
+label = "Archivos Data (ARC)"
+target_dir = "data"
+file_patterns = ["*.arc"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "ReShade"
+label = "ReShade Presets"
+target_dir = ""
+file_patterns = ["*.ini", "*.fx"]
+primary_file = "ReShade.ini"
+slot_based = true
+
+[[categories]]
+id = "Texture"
+label = "HD Texturas (Special K)"
+target_dir = "SK_Res/inject/textures/NieR Replicant ver.1.22474487139.exe"
+file_patterns = ["*.dds"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Plugins"
+label = "Plugins & Fixes (Special K)"
+target_dir = ""
+file_patterns = ["dxgi.dll", "dinput8.dll", "*.asi", "*.dll", "*.ini"]
+primary_file = "dxgi.ini"
+slot_based = false

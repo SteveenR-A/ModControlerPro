@@ -17,6 +17,8 @@ pub enum PaletteCommand {
     SetTheme(&'static str, &'static str),
     ImportArchive,
     OpenNexusMods,
+    EnrichFromNexus,
+    CheckNexusUpdates,
     ScanUntracked,
     SafeVanillaReset,
     RefreshLibrary,
@@ -50,7 +52,37 @@ impl ModControlerApp {
             PaletteCommand::ImportArchive,
         ));
         items.push((
-            "Abrir Nexus Mods del juego activo".into(),
+            "Explorar Nexus Mods dentro de la aplicación".into(),
+            "Nexus".into(),
+            IconName::Compass,
+            PaletteCommand::OpenTab(NavTab::Nexus, "Explorar Nexus"),
+        ));
+        items.push((
+            "Ver cola de Descargas".into(),
+            "Navegación".into(),
+            IconName::Download,
+            PaletteCommand::OpenTab(NavTab::Downloads, "Descargas"),
+        ));
+        items.push((
+            "Buscar actualizaciones de mods en Nexus".into(),
+            "Nexus".into(),
+            IconName::RefreshCw,
+            PaletteCommand::CheckNexusUpdates,
+        ));
+        items.push((
+            "Enriquecer portadas desde Nexus Mods".into(),
+            "Nexus".into(),
+            IconName::Sparkles,
+            PaletteCommand::EnrichFromNexus,
+        ));
+        items.push((
+            "Configurar cuenta oficial de Nexus Mods".into(),
+            "Nexus".into(),
+            IconName::KeyRound,
+            PaletteCommand::OpenSettingsSubtab(SettingsTab::Nexus, "Nexus Mods"),
+        ));
+        items.push((
+            "Abrir página web de Nexus Mods".into(),
             "Web".into(),
             IconName::ExternalLink,
             PaletteCommand::OpenNexusMods,
@@ -186,6 +218,12 @@ impl ModControlerApp {
             }
             PaletteCommand::OpenNexusMods => {
                 self.open_nexus_mods(None, window, cx);
+            }
+            PaletteCommand::EnrichFromNexus => {
+                self.nexus_enrich_active_library(window, cx);
+            }
+            PaletteCommand::CheckNexusUpdates => {
+                self.nexus_check_updates(window, cx);
             }
             PaletteCommand::ScanUntracked => {
                 self.open_untracked_adoption(window, cx);

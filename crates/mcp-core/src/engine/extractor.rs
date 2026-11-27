@@ -1,10 +1,58 @@
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use super::detector::FileMapping;
 use super::storage::{atomic_copy, checked_join};
 use crate::error::AppError;
+
+pub const MAX_EXTRACTED_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_TOTAL_EXTRACTED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+fn safe_archive_arg(archive_path: &Path) -> PathBuf {
+    if archive_path.is_relative()
+        && archive_path
+            .to_string_lossy()
+            .trim_start()
+            .starts_with('-')
+    {
+        PathBuf::from(".").join(archive_path)
+    } else {
+        archive_path.to_path_buf()
+    }
+}
+
+fn copy_bounded<R: Read + ?Sized, W: Write + ?Sized>(
+    reader: &mut R,
+    writer: &mut W,
+    max_file_bytes: u64,
+    remaining_total: &mut u64,
+) -> Result<u64, AppError> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut written = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = n as u64;
+        if written.saturating_add(chunk) > max_file_bytes {
+            return Err(AppError::Archive(format!(
+                "El archivo extraído supera el límite de seguridad ({max_file_bytes} bytes)"
+            )));
+        }
+        if chunk > *remaining_total {
+            return Err(AppError::Archive(
+                "La extracción supera el límite total de tamaño permitido".into(),
+            ));
+        }
+        writer.write_all(&buf[..n])?;
+        written += chunk;
+        *remaining_total -= chunk;
+    }
+    Ok(written)
+}
 
 pub struct Extractor;
 
@@ -115,10 +163,12 @@ impl Extractor {
             return Ok(entries);
         }
 
+        let safe_archive = safe_archive_arg(archive_path);
         // Fallback para .rar u otros con 7z externo o unrar
         if let Some(seven_zip) = Self::find_7z_binary() {
             let output = Command::new(seven_zip)
-                .args(["l", "-slt", &archive_path.to_string_lossy()])
+                .args(["l", "-slt", "--"])
+                .arg(&safe_archive)
                 .output()?;
 
             if output.status.success() {
@@ -128,7 +178,7 @@ impl Extractor {
                     let trimmed = line.trim();
                     if let Some(path_val) = trimmed.strip_prefix("Path = ") {
                         let p = path_val.trim();
-                        if !p.is_empty() && p != archive_path.to_string_lossy() {
+                        if !p.is_empty() && p != archive_path.to_string_lossy() && p != safe_archive.to_string_lossy() {
                             entries.push(p.to_string());
                         }
                     }
@@ -140,9 +190,8 @@ impl Extractor {
         if ext == "rar" {
             if let Some(unrar) = Self::find_unrar_binary() {
                 let output = Command::new(unrar)
-                    .arg("lb")
-                    .arg("-p-")
-                    .arg(archive_path)
+                    .args(["lb", "-p-", "--"])
+                    .arg(&safe_archive)
                     .output()?;
                 if output.status.success() {
                     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -172,7 +221,15 @@ impl Extractor {
         dest_dir: &Path,
         mappings: &[FileMapping],
     ) -> Result<Vec<PathBuf>, AppError> {
-        Self::extract_with_paths(archive_path, dest_dir, mappings, false)
+        Self::extract_with_paths(archive_path, dest_dir, mappings, false, false)
+    }
+
+    pub fn extract_archive_preserving_subfolders(
+        archive_path: &Path,
+        dest_dir: &Path,
+        mappings: &[FileMapping],
+    ) -> Result<Vec<PathBuf>, AppError> {
+        Self::extract_with_paths(archive_path, dest_dir, mappings, false, true)
     }
 
     /// Repair an existing catalog without flattening its stored variant/shader paths.
@@ -181,7 +238,7 @@ impl Extractor {
         dest_dir: &Path,
         mappings: &[FileMapping],
     ) -> Result<Vec<PathBuf>, AppError> {
-        Self::extract_with_paths(archive_path, dest_dir, mappings, true)
+        Self::extract_with_paths(archive_path, dest_dir, mappings, true, false)
     }
 
     fn extract_with_paths(
@@ -189,6 +246,67 @@ impl Extractor {
         dest_dir: &Path,
         mappings: &[FileMapping],
         preserve_paths: bool,
+        preserve_subfolders: bool,
+    ) -> Result<Vec<PathBuf>, AppError> {
+        Self::extract_with_paths_and_limits_inner(
+            archive_path,
+            dest_dir,
+            mappings,
+            preserve_paths,
+            preserve_subfolders,
+            MAX_EXTRACTED_FILE_BYTES,
+            MAX_TOTAL_EXTRACTED_BYTES,
+        )
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn extract_with_paths_and_limits(
+        archive_path: &Path,
+        dest_dir: &Path,
+        mappings: &[FileMapping],
+        preserve_paths: bool,
+        max_file_bytes: u64,
+        max_total_bytes: u64,
+    ) -> Result<Vec<PathBuf>, AppError> {
+        Self::extract_with_paths_and_limits_inner(
+            archive_path,
+            dest_dir,
+            mappings,
+            preserve_paths,
+            false,
+            max_file_bytes,
+            max_total_bytes,
+        )
+    }
+
+    fn common_root_prefix(mappings: &[FileMapping]) -> Option<String> {
+        let mut first_root: Option<String> = None;
+        for m in mappings {
+            let norm = m.internal_path.replace('\\', "/");
+            let trimmed = norm.trim_start_matches('/');
+            let Some((head, _)) = trimmed.split_once('/') else {
+                return None;
+            };
+            if head.is_empty() {
+                return None;
+            }
+            match &first_root {
+                Some(r) if !r.eq_ignore_ascii_case(head) => return None,
+                None => first_root = Some(head.to_string()),
+                _ => {}
+            }
+        }
+        first_root
+    }
+
+    fn extract_with_paths_and_limits_inner(
+        archive_path: &Path,
+        dest_dir: &Path,
+        mappings: &[FileMapping],
+        preserve_paths: bool,
+        preserve_subfolders: bool,
+        max_file_bytes: u64,
+        max_total_bytes: u64,
     ) -> Result<Vec<PathBuf>, AppError> {
         if mappings.is_empty() {
             return Err(AppError::Archive("No hay archivos seleccionados".into()));
@@ -200,9 +318,19 @@ impl Extractor {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
+        let common_root = if preserve_subfolders {
+            Self::common_root_prefix(mappings)
+        } else {
+            None
+        };
         let mut outputs = Vec::new();
         let mut names = std::collections::HashSet::new();
         for mapping in mappings {
+            if mapping.internal_path.trim().starts_with('-') {
+                return Err(AppError::Archive(
+                    "Ruta interna inválida en el archivo".into(),
+                ));
+            }
             let duplicate = mappings
                 .iter()
                 .filter(|m| m.file_name.eq_ignore_ascii_case(&mapping.file_name))
@@ -216,8 +344,26 @@ impl Extractor {
                     .target_relative_path
                     .to_lowercase()
                     .starts_with("reshade-shaders/");
-            let relative = if preserve_paths {
+            let owned_rel: String;
+            let relative: &str = if preserve_paths {
                 &mapping.target_relative_path
+            } else if preserve_subfolders {
+                let norm = mapping.internal_path.replace('\\', "/");
+                let trimmed = norm.trim_start_matches('/');
+                if let Some(ref root) = common_root {
+                    let prefix = format!("{root}/");
+                    owned_rel = trimmed
+                        .strip_prefix(&prefix)
+                        .unwrap_or(trimmed)
+                        .to_string();
+                } else {
+                    owned_rel = trimmed.to_string();
+                }
+                if owned_rel.is_empty() {
+                    &mapping.file_name
+                } else {
+                    &owned_rel
+                }
             } else if duplicate {
                 &mapping.internal_path
             } else if structured {
@@ -237,6 +383,7 @@ impl Extractor {
             ));
         }
         let mut extracted = std::collections::HashSet::new();
+        let mut remaining_total = max_total_bytes;
         let entries = Self::list_archive_entries(archive_path)?;
         for mapping in mappings {
             if !entries
@@ -266,10 +413,12 @@ impl Extractor {
                 })?;
                 let mut entry = archive.by_index(index)?;
                 fs::create_dir_all(staged.parent().unwrap())?;
-                std::io::copy(&mut entry, &mut File::create(staged)?)?;
+                let mut out_file = File::create(staged)?;
+                copy_bounded(&mut entry, &mut out_file, max_file_bytes, &mut remaining_total)?;
                 extracted.insert(mapping.internal_path.replace('\\', "/"));
             }
         } else if ext == "7z" {
+            let mut limit_err: Option<AppError> = None;
             sevenz_rust::decompress_file_with_extract_fn(
                 archive_path,
                 staging.path(),
@@ -278,8 +427,21 @@ impl Extractor {
                     for (mapping, staged, _) in &outputs {
                         if name == mapping.internal_path.replace('\\', "/") {
                             fs::create_dir_all(staged.parent().unwrap())?;
-                            std::io::copy(reader, &mut File::create(staged)?)?;
-                            extracted.insert(name.clone());
+                            let mut out_file = File::create(staged)?;
+                            match copy_bounded(
+                                reader,
+                                &mut out_file,
+                                max_file_bytes,
+                                &mut remaining_total,
+                            ) {
+                                Ok(_) => {
+                                    extracted.insert(name.clone());
+                                }
+                                Err(err) => {
+                                    limit_err = Some(err);
+                                    return Ok(false);
+                                }
+                            }
                             break;
                         }
                     }
@@ -287,7 +449,11 @@ impl Extractor {
                 },
             )
             .map_err(|e| AppError::Archive(format!("Error extrayendo 7z: {e}")))?;
+            if let Some(err) = limit_err {
+                return Err(err);
+            }
         } else {
+            let safe_archive = safe_archive_arg(archive_path);
             let seven_zip = Self::find_7z_binary();
             let unrar = if ext == "rar" {
                 Self::find_unrar_binary()
@@ -301,44 +467,130 @@ impl Extractor {
                     "7-Zip no encontrado".into()
                 }));
             }
-            for (mapping, staged, _) in &outputs {
-                // Exact path, wildcard expansion disabled, one entry per invocation.
-                let mut stdout_bytes = None;
-                if let Some(binary) = &seven_zip {
-                    let output = Command::new(binary)
-                        .arg("x")
-                        .arg("-so")
-                        .arg("-spd")
-                        .arg(archive_path)
-                        .arg(&mapping.internal_path)
-                        .output()?;
-                    if output.status.success() {
-                        stdout_bytes = Some(output.stdout);
+            // Fast single-pass extraction for solid .rar/7z archives before falling back per-file.
+            let raw_extract = tempfile::tempdir_in(staging.path())?;
+            let bulk_ok = if let Some(binary) = &seven_zip {
+                let mut out_arg = std::ffi::OsString::from("-o");
+                out_arg.push(raw_extract.path().as_os_str());
+                Command::new(binary)
+                    .arg("x")
+                    .arg("-y")
+                    .arg("-spd")
+                    .arg(out_arg)
+                    .arg("--")
+                    .arg(&safe_archive)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else if let Some(unrar_bin) = &unrar {
+                Command::new(unrar_bin)
+                    .args(["x", "-y", "-inul", "-p-", "--"])
+                    .arg(&safe_archive)
+                    .arg(raw_extract.path())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+
+            if bulk_ok {
+                for (mapping, staged, _) in &outputs {
+                    let norm_internal = mapping.internal_path.replace('\\', "/");
+                    let candidate = checked_join(raw_extract.path(), &norm_internal)?;
+                    let meta = fs::symlink_metadata(&candidate).map_err(|_| {
+                        AppError::Archive(format!("Entrada no encontrada: {}", mapping.internal_path))
+                    })?;
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(AppError::Archive(format!(
+                            "Entrada inválida o enlazada en el archivo: {}",
+                            mapping.internal_path
+                        )));
                     }
+                    fs::create_dir_all(staged.parent().unwrap())?;
+                    let mut src = File::open(&candidate)?;
+                    let mut dst = File::create(staged)?;
+                    copy_bounded(&mut src, &mut dst, max_file_bytes, &mut remaining_total)?;
+                    extracted.insert(norm_internal);
                 }
-                if stdout_bytes.is_none() {
-                    if let Some(unrar_bin) = &unrar {
-                        let output = Command::new(unrar_bin)
-                            .arg("p")
-                            .arg("-inul")
-                            .arg("-p-")
-                            .arg(archive_path)
+            } else {
+                for (mapping, staged, _) in &outputs {
+                    // Exact path, wildcard expansion disabled, streaming stdout to staged file.
+                    fs::create_dir_all(staged.parent().unwrap())?;
+                    let mut succeeded = false;
+                    if let Some(binary) = &seven_zip {
+                        let mut child = Command::new(binary)
+                            .args(["x", "-so", "-spd", "--"])
+                            .arg(&safe_archive)
                             .arg(&mapping.internal_path)
-                            .output()?;
-                        if output.status.success() {
-                            stdout_bytes = Some(output.stdout);
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null())
+                            .spawn()?;
+                        let mut trial_remaining = remaining_total;
+                        let copy_res = if let Some(mut stdout) = child.stdout.take() {
+                            let mut out_file = File::create(staged)?;
+                            copy_bounded(&mut stdout, &mut out_file, max_file_bytes, &mut trial_remaining)
+                        } else {
+                            Ok(0)
+                        };
+                        let status = child.wait()?;
+                        if let Err(err) = copy_res {
+                            let _ = fs::remove_file(staged);
+                            return Err(err);
+                        }
+                        if status.success() {
+                            remaining_total = trial_remaining;
+                            succeeded = true;
+                        } else {
+                            let _ = fs::remove_file(staged);
                         }
                     }
+                    if !succeeded {
+                        if let Some(unrar_bin) = &unrar {
+                            let mut child = Command::new(unrar_bin)
+                                .args(["p", "-inul", "-p-", "--"])
+                                .arg(&safe_archive)
+                                .arg(&mapping.internal_path)
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::null())
+                                .spawn()?;
+                            let mut trial_remaining = remaining_total;
+                            let copy_res = if let Some(mut stdout) = child.stdout.take() {
+                                let mut out_file = File::create(staged)?;
+                                copy_bounded(
+                                    &mut stdout,
+                                    &mut out_file,
+                                    max_file_bytes,
+                                    &mut trial_remaining,
+                                )
+                            } else {
+                                Ok(0)
+                            };
+                            let status = child.wait()?;
+                            if let Err(err) = copy_res {
+                                let _ = fs::remove_file(staged);
+                                return Err(err);
+                            }
+                            if status.success() {
+                                remaining_total = trial_remaining;
+                                succeeded = true;
+                            } else {
+                                let _ = fs::remove_file(staged);
+                            }
+                        }
+                    }
+                    if !succeeded {
+                        return Err(AppError::Archive(format!(
+                            "No se pudo extraer {}",
+                            mapping.internal_path
+                        )));
+                    }
+                    extracted.insert(mapping.internal_path.replace('\\', "/"));
                 }
-                let Some(bytes) = stdout_bytes else {
-                    return Err(AppError::Archive(format!(
-                        "No se pudo extraer {}",
-                        mapping.internal_path
-                    )));
-                };
-                fs::create_dir_all(staged.parent().unwrap())?;
-                fs::write(staged, bytes)?;
-                extracted.insert(mapping.internal_path.replace('\\', "/"));
             }
         }
         for (mapping, _, _) in &outputs {
@@ -413,5 +665,66 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let found = find_unix_binary_in_dirs(&["unrar", "unrar-free"], &[dir.path().to_path_buf()]);
         assert_eq!(found, None);
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn copy_bounded_enforces_file_and_total_limits() {
+        let data = vec![b'x'; 200];
+        let mut out = Vec::new();
+        let mut remaining = 500;
+        let err = copy_bounded(&mut Cursor::new(&data), &mut out, 100, &mut remaining)
+            .expect_err("expected per-file limit error");
+        assert!(err.to_string().contains("límite"));
+
+        let mut out2 = Vec::new();
+        let mut small_total = 150;
+        let err2 = copy_bounded(&mut Cursor::new(&data), &mut out2, 500, &mut small_total)
+            .expect_err("expected total limit error");
+        assert!(err2.to_string().contains("límite total"));
+    }
+
+    #[test]
+    fn extractor_rejects_leading_dash_internal_path_and_zip_bomb_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("mod.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("payload.bin", opts).unwrap();
+            zw.write_all(&vec![0x55u8; 512]).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let bad_mapping = FileMapping {
+            internal_path: "-so".into(),
+            target_relative_path: "pl/payload.bin".into(),
+            file_name: "payload.bin".into(),
+        };
+        let err = Extractor::extract_archive(&zip_path, &dir.path().join("out1"), &[bad_mapping])
+            .expect_err("expected leading dash rejection");
+        assert!(err.to_string().contains("inválida"));
+
+        let valid_mapping = FileMapping {
+            internal_path: "payload.bin".into(),
+            target_relative_path: "pl/payload.bin".into(),
+            file_name: "payload.bin".into(),
+        };
+        let err_limit = Extractor::extract_with_paths_and_limits(
+            &zip_path,
+            &dir.path().join("out2"),
+            &[valid_mapping],
+            false,
+            128,
+            1024,
+        )
+        .expect_err("expected zip bomb cap rejection");
+        assert!(err_limit.to_string().contains("límite"));
     }
 }

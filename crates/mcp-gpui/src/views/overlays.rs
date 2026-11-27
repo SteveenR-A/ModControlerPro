@@ -1,8 +1,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mcp_core::engine::adoption::UntrackedModGroup;
@@ -29,10 +30,19 @@ pub struct ImportReviewState {
     pub busy: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GameSelectorTab {
+    #[default]
+    MyGames,
+    SteamImport,
+    AddCustom,
+}
+
 #[derive(Clone, Debug)]
 pub struct GameSelectorState {
-    pub show_add_custom: bool,
+    pub active_tab: GameSelectorTab,
     pub steam_scanning: bool,
+    pub steam_importing: bool,
     pub steam_games: Vec<SteamGameDetected>,
 }
 
@@ -229,15 +239,36 @@ impl ModControlerApp {
     fn render_game_selector_modal(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.game_selector_state.clone();
-        let games = self.games.clone();
+        let mut games = self.games.clone();
+        games.sort_by(|a, b| {
+            b.is_installed
+                .cmp(&a.is_installed)
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let total_games = games.len();
         let active_id = self.active_game_id.clone();
+
+        let pending_steam_count = state
+            .steam_games
+            .iter()
+            .filter(|sg| sg.matched_profile_id.is_none())
+            .count();
+        let steam_tab_label = if state.steam_scanning {
+            "Importar de Steam (...)".to_string()
+        } else if pending_steam_count > 0 {
+            format!("Importar de Steam ({pending_steam_count} nuevos)")
+        } else if !state.steam_games.is_empty() {
+            format!("Importar de Steam ({})", state.steam_games.len())
+        } else {
+            "Importar de Steam".to_string()
+        };
 
         div()
             .id("game-selector-card")
-            .w(px(760.0))
-            .max_h(px(620.0))
+            .w(px(780.0))
+            .max_h(px(640.0))
             .p_5()
-            .rounded(px(10.0))
+            .rounded(px(8.0))
             .bg(theme.colors.popover)
             .border_1()
             .border_color(theme.colors.border)
@@ -251,6 +282,8 @@ impl ModControlerApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
+                    .flex_wrap()
                     .child(
                         div()
                             .flex()
@@ -267,46 +300,46 @@ impl ModControlerApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
-                                Button::new("gs-scan-steam")
+                                Button::new("gs-tab-my-games")
                                     .small()
-                                    .outline()
-                                    .disabled(state.steam_scanning)
-                                    .icon(IconName::Search)
-                                    .label(if state.steam_scanning {
-                                        "Buscando Steam..."
-                                    } else {
-                                        "Detectar Steam"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.scan_steam_games(None, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("gs-pick-steam")
-                                    .small()
-                                    .outline()
-                                    .disabled(state.steam_scanning)
-                                    .icon(IconName::FolderOpen)
-                                    .label("Carpeta Steam...")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pick_steam_and_scan(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("gs-toggle-custom")
-                                    .small()
-                                    .primary()
-                                    .icon(IconName::Plus)
-                                    .label(if state.show_add_custom {
-                                        "Ver lista"
-                                    } else {
-                                        "Añadir juego"
-                                    })
+                                    .when(state.active_tab == GameSelectorTab::MyGames, |b| b.primary())
+                                    .when(state.active_tab != GameSelectorTab::MyGames, |b| b.outline())
+                                    .label(format!("Mis juegos ({total_games})"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.game_selector_state.show_add_custom =
-                                            !this.game_selector_state.show_add_custom;
+                                        this.game_selector_state.active_tab = GameSelectorTab::MyGames;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("gs-tab-steam")
+                                    .small()
+                                    .when(state.active_tab == GameSelectorTab::SteamImport, |b| b.primary())
+                                    .when(state.active_tab != GameSelectorTab::SteamImport, |b| b.outline())
+                                    .icon(IconName::Download)
+                                    .label(steam_tab_label)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.game_selector_state.active_tab =
+                                            GameSelectorTab::SteamImport;
+                                        if this.game_selector_state.steam_games.is_empty()
+                                            && !this.game_selector_state.steam_scanning
+                                        {
+                                            this.scan_steam_games_internal(None, false, window, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("gs-tab-custom")
+                                    .small()
+                                    .when(state.active_tab == GameSelectorTab::AddCustom, |b| b.primary())
+                                    .when(state.active_tab != GameSelectorTab::AddCustom, |b| b.outline())
+                                    .icon(IconName::Plus)
+                                    .label("Manual")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.game_selector_state.active_tab =
+                                            GameSelectorTab::AddCustom;
                                         cx.notify();
                                     })),
                             )
@@ -322,217 +355,339 @@ impl ModControlerApp {
                             ),
                     ),
             )
-            .child(
-                div()
+            .child(match state.active_tab {
+                GameSelectorTab::AddCustom => div()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(state.show_add_custom, |this| {
-                        this.child(self.render_add_custom_game_form(cx))
-                    })
-                    .when(!state.show_add_custom, |this| {
-                        this.child(
-                            div().flex().flex_wrap().gap_2p5().children(
-                                games.into_iter().enumerate().map(|(idx, g)| {
-                                    let is_active = active_id.as_deref() == Some(g.id.as_str());
-                                    let g_id = g.id.clone();
-                                    let rm_id = g.id.clone();
-                                    let built_in = matches!(
-                                        g.id.as_str(),
-                                        "nier_automata"
-                                            | "nier_replicant"
-                                            | "stellar_blade"
-                                            | "wuthering_waves"
-                                            | "subnautica"
-                                            | "expedition_33"
-                                    );
-                                    let g_thumb = self.render_game_thumbnail(&g, 46.0, true, 8.0, cx);
-                                    let source_badge = if let Some(app_id) = g.steam_app_id {
-                                        if self
-                                            .active_proton_prefix
-                                            .as_ref()
-                                            .is_some_and(|p| p.app_id == u64::from(app_id))
-                                        {
-                                            "Proton"
-                                        } else {
-                                            "Steam"
-                                        }
+                    .child(self.render_add_custom_game_form(cx))
+                    .into_any_element(),
+                GameSelectorTab::MyGames => div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div().flex().flex_wrap().gap_2p5().children(
+                            games.into_iter().enumerate().map(|(idx, g)| {
+                                let is_active = active_id.as_deref() == Some(g.id.as_str());
+                                let g_id = g.id.clone();
+                                let rm_id = g.id.clone();
+                                let can_remove = total_games > 1;
+                                let g_thumb = self.render_game_thumbnail(&g, 46.0, true, 6.0, cx);
+                                let source_badge = if let Some(app_id) = g.steam_app_id {
+                                    if self
+                                        .active_proton_prefix
+                                        .as_ref()
+                                        .is_some_and(|p| p.app_id == u64::from(app_id))
+                                    {
+                                        "Proton"
                                     } else {
-                                        "Manual"
-                                    };
-                                    div()
-                                        .id(SharedString::from(format!("gs-game-{idx}")))
-                                        .cursor_pointer()
-                                        .w(px(340.0))
-                                        .p_3()
-                                        .rounded(px(8.0))
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            self.palette.accent
+                                        "Steam"
+                                    }
+                                } else {
+                                    "Manual"
+                                };
+                                div()
+                                    .id(SharedString::from(format!("gs-game-{idx}")))
+                                    .cursor_pointer()
+                                    .w(px(350.0))
+                                    .p_3()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        self.palette.accent
+                                    } else {
+                                        theme.colors.border
+                                    })
+                                    .bg(self.palette.bg_card)
+                                    .hover(|s| s.border_color(self.palette.accent.opacity(0.7)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.active_overlay = None;
+                                        this.select_game(g_id.clone(), window, cx);
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(g_thumb)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .text_base()
+                                                            .font_semibold()
+                                                            .truncate()
+                                                            .child(g.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(self.palette.accent.opacity(0.14))
+                                                                    .text_xs()
+                                                                    .text_color(self.palette.accent)
+                                                                    .child(source_badge),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(if g.is_installed {
+                                                                        self.palette.emerald
+                                                                    } else {
+                                                                        theme.colors.muted_foreground
+                                                                    })
+                                                                    .child(if g.is_installed {
+                                                                        "Instalado"
+                                                                    } else {
+                                                                        "Sin ruta"
+                                                                    }),
+                                                            )
+                                                            .when(can_remove, |r| {
+                                                                r.child(
+                                                                    Button::new(SharedString::from(format!(
+                                                                        "rm-prof-{idx}"
+                                                                    )))
+                                                                    .xsmall()
+                                                                    .ghost()
+                                                                    .icon(IconName::Trash)
+                                                                    .tooltip("Quitar perfil de la lista")
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.remove_game_profile(
+                                                                                rm_id.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                                )
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .truncate()
+                                                    .text_color(theme.colors.muted_foreground)
+                                                    .child(if g.game_path.is_empty() {
+                                                        "Selecciona su carpeta en Configuración".to_string()
+                                                    } else {
+                                                        g.game_path.clone()
+                                                    }),
+                                            ),
+                                    )
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                GameSelectorTab::SteamImport => {
+                    let steam_q = self.steam_search_input.read(cx).value().trim().to_lowercase();
+                    let mut filtered: Vec<SteamGameDetected> = state
+                        .steam_games
+                        .into_iter()
+                        .filter(|sg| {
+                            steam_q.is_empty()
+                                || sg.name.to_lowercase().contains(&steam_q)
+                                || sg.path.to_lowercase().contains(&steam_q)
+                        })
+                        .collect();
+                    filtered.sort_by(|a, b| {
+                        a.matched_profile_id
+                            .is_some()
+                            .cmp(&b.matched_profile_id.is_some())
+                            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+
+                    let pending_batch: Vec<(String, String, u64)> = filtered
+                        .iter()
+                        .filter(|sg| sg.matched_profile_id.is_none())
+                        .map(|sg| (sg.name.clone(), sg.path.clone(), sg.app_id))
+                        .collect();
+                    let pending_batch_count = pending_batch.len();
+
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    div().flex_1().min_w(px(200.0)).child(
+                                        Input::new(&self.steam_search_input)
+                                            .small()
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(14.0))
+                                                    .text_color(theme.colors.muted_foreground),
+                                            )
+                                            .cleanable(true),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("gs-scan-steam")
+                                        .small()
+                                        .outline()
+                                        .disabled(state.steam_scanning || state.steam_importing)
+                                        .icon(IconName::RefreshCw)
+                                        .label(if state.steam_scanning {
+                                            "Escaneando..."
                                         } else {
-                                            theme.colors.border
+                                            "Re-escanear"
                                         })
-                                        .bg(theme.colors.secondary.opacity(0.35))
-                                        .hover(|s| s.border_color(self.palette.accent.opacity(0.7)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.scan_steam_games(None, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("gs-pick-steam")
+                                        .small()
+                                        .outline()
+                                        .disabled(state.steam_scanning || state.steam_importing)
+                                        .icon(IconName::FolderOpen)
+                                        .label("Otra carpeta...")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.pick_steam_and_scan(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("gs-import-all-steam")
+                                        .small()
+                                        .primary()
+                                        .disabled(
+                                            pending_batch_count == 0
+                                                || state.steam_importing
+                                                || state.steam_scanning,
+                                        )
+                                        .icon(IconName::Download)
+                                        .label(if state.steam_importing {
+                                            "Importando...".to_string()
+                                        } else {
+                                            format!("Importar nuevos ({pending_batch_count})")
+                                        })
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.active_overlay = None;
-                                            this.select_game(g_id.clone(), window, cx);
-                                        }))
+                                            this.import_all_steam_games(
+                                                pending_batch.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .when(state.steam_scanning && filtered.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .p_6()
+                                            .text_sm()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Buscando bibliotecas de Steam instaladas..."),
+                                    )
+                                })
+                                .when(!state.steam_scanning && filtered.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .p_6()
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.colors.border)
+                                            .bg(self.palette.bg_secondary)
+                                            .text_sm()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("No se encontraron juegos de Steam que coincidan. Usa «Otra carpeta...» si tu biblioteca está en otra unidad."),
+                                    )
+                                })
+                                .children(filtered.into_iter().enumerate().map(|(s_idx, sg)| {
+                                    let matched = sg.matched_profile_id.clone();
+                                    let sg_name = sg.name.clone();
+                                    let sg_path = sg.path.clone();
+                                    let sg_app = sg.app_id;
+
+                                    div()
                                         .flex()
                                         .items_center()
+                                        .justify_between()
                                         .gap_3()
-                                        .child(g_thumb)
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(theme.colors.border)
+                                        .bg(self.palette.bg_secondary)
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .flex()
                                                 .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_1p5()
-                                                        .child(
-                                                            div()
-                                                                .text_base()
-                                                                .font_semibold()
-                                                                .truncate()
-                                                                .child(g.name.clone()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_1p5()
-                                                                .child(
-                                                                    div()
-                                                                        .px_1p5()
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(self.palette.accent.opacity(0.14))
-                                                                        .text_sm()
-                                                                        .text_color(self.palette.accent)
-                                                                        .child(source_badge),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .text_color(if g.is_installed {
-                                                                            self.palette.emerald
-                                                                        } else {
-                                                                            theme.colors.muted_foreground
-                                                                        })
-                                                                        .child(if g.is_installed {
-                                                                            "Instalado"
-                                                                        } else {
-                                                                            "Sin ruta"
-                                                                        }),
-                                                                )
-                                                                .when(!built_in, |r| {
-                                                                    r.child(
-                                                                        Button::new(SharedString::from(format!(
-                                                                            "rm-prof-{idx}"
-                                                                        )))
-                                                                        .xsmall()
-                                                                        .ghost()
-                                                                        .icon(IconName::Trash)
-                                                                        .on_click(cx.listener(
-                                                                            move |this, _, window, cx| {
-                                                                                cx.stop_propagation();
-                                                                                this.remove_game_profile(
-                                                                                    rm_id.clone(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            },
-                                                                        )),
-                                                                    )
-                                                                }),
-                                                        ),
-                                                )
+                                                .gap_0p5()
                                                 .child(
                                                     div()
                                                         .text_sm()
+                                                        .font_semibold()
+                                                        .truncate()
+                                                        .child(sg.name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
                                                         .truncate()
                                                         .text_color(theme.colors.muted_foreground)
-                                                        .child(if g.game_path.is_empty() {
-                                                            "Selecciona su carpeta en Configuración".to_string()
-                                                        } else {
-                                                            g.game_path.clone()
-                                                        }),
+                                                        .child(sg.path),
                                                 ),
                                         )
-                                }),
-                            ),
-                        )
-                        .when(!state.steam_games.is_empty(), |box_div| {
-                            box_div.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .pt_2()
-                                    .border_t_1()
-                                    .border_color(theme.colors.border)
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(theme.colors.muted_foreground)
-                                            .child(format!(
-                                                "JUEGOS DETECTADOS EN STEAM ({})",
-                                                state.steam_games.len()
-                                            )),
-                                    )
-                                    .children(state.steam_games.into_iter().enumerate().map(
-                                        |(s_idx, sg)| {
-                                            let matched = sg.matched_profile_id.clone();
-                                            let sg_name = sg.name.clone();
-                                            let sg_path = sg.path.clone();
-                                            let sg_app = sg.app_id;
+                                        .child(if let Some(pid) = matched {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .justify_between()
-                                                .px_3()
-                                                .py_2()
-                                                .rounded(px(6.0))
-                                                .border_1()
-                                                .border_color(theme.colors.border)
-                                                .bg(theme.colors.secondary.opacity(0.25))
+                                                .gap_2()
                                                 .child(
                                                     div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_0p5()
-                                                        .child(
-                                                            div()
-                                                                .text_base()
-                                                                .font_semibold()
-                                                                .child(sg.name),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_sm()
-                                                                .text_color(
-                                                                    theme.colors.muted_foreground,
-                                                                )
-                                                                .child(sg.path),
-                                                        ),
+                                                        .px_1p5()
+                                                        .py(px(1.5))
+                                                        .rounded(px(4.0))
+                                                        .bg(self.palette.emerald.opacity(0.16))
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(self.palette.emerald)
+                                                        .child("En biblioteca"),
                                                 )
-                                                .child(if let Some(pid) = matched {
+                                                .child(
                                                     Button::new(SharedString::from(format!(
                                                         "sg-use-{s_idx}"
                                                     )))
                                                     .xsmall()
-                                                    .primary()
-                                                    .label("Abrir perfil")
+                                                    .outline()
+                                                    .label("Abrir")
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.active_overlay = None;
@@ -542,32 +697,36 @@ impl ModControlerApp {
                                                                 cx,
                                                             );
                                                         },
-                                                    ))
-                                                } else {
-                                                    Button::new(SharedString::from(format!(
-                                                        "sg-add-{s_idx}"
-                                                    )))
-                                                    .xsmall()
-                                                    .outline()
-                                                    .label("Añadir perfil")
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.add_steam_game_as_profile(
-                                                                sg_name.clone(),
-                                                                sg_path.clone(),
-                                                                sg_app,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                })
-                                        },
-                                    )),
-                            )
-                        })
-                    }),
-            )
+                                                    )),
+                                                )
+                                                .into_any_element()
+                                        } else {
+                                            Button::new(SharedString::from(format!(
+                                                "sg-add-{s_idx}"
+                                            )))
+                                            .xsmall()
+                                            .primary()
+                                            .disabled(state.steam_importing)
+                                            .icon(IconName::Plus)
+                                            .label("Importar")
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.add_steam_game_as_profile(
+                                                        sg_name.clone(),
+                                                        sg_path.clone(),
+                                                        sg_app,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .into_any_element()
+                                        })
+                                })),
+                        )
+                        .into_any_element()
+                }
+            })
     }
 
     fn render_add_custom_game_form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -577,7 +736,7 @@ impl ModControlerApp {
             .rounded(px(8.0))
             .border_1()
             .border_color(theme.colors.border)
-            .bg(theme.colors.secondary.opacity(0.35))
+            .bg(self.palette.bg_card)
             .flex()
             .flex_col()
             .gap_2p5()
@@ -619,7 +778,7 @@ impl ModControlerApp {
                             .outline()
                             .label("Volver")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.game_selector_state.show_add_custom = false;
+                                this.game_selector_state.active_tab = GameSelectorTab::MyGames;
                                 cx.notify();
                             })),
                     )
@@ -870,7 +1029,7 @@ impl ModControlerApp {
                             .rounded(px(8.0))
                             .border_1()
                             .border_color(theme.colors.border)
-                            .bg(theme.colors.secondary.opacity(0.3))
+                            .bg(self.palette.bg_card)
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -940,11 +1099,15 @@ impl ModControlerApp {
     fn render_untracked_adoption_modal(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let groups: Vec<UntrackedModGroup> = self.untracked_groups.clone();
+        let selected_count = groups
+            .iter()
+            .filter(|g| self.selected_untracked_ids.contains(&g.group_id))
+            .count();
 
         div()
             .id("untracked-adoption-card")
-            .w(px(600.0))
-            .max_h(px(560.0))
+            .w(px(620.0))
+            .max_h(px(580.0))
             .p_5()
             .rounded(px(10.0))
             .bg(theme.colors.popover)
@@ -986,31 +1149,73 @@ impl ModControlerApp {
                     .flex_col()
                     .gap_2()
                     .children(groups.iter().map(|g| {
+                        let gid = g.group_id.clone();
+                        let gid_toggle = g.group_id.clone();
+                        let is_checked = self.selected_untracked_ids.contains(&gid);
+                        let files_preview = g
+                            .files
+                            .iter()
+                            .take(2)
+                            .map(|f| f.file_name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let subtitle = if files_preview.is_empty() {
+                            format!(
+                                "{} • {}",
+                                g.suggested_category,
+                                plural(g.files.len(), "archivo", "archivos")
+                            )
+                        } else {
+                            format!(
+                                "{} • {} ({files_preview})",
+                                g.suggested_category,
+                                plural(g.files.len(), "archivo", "archivos")
+                            )
+                        };
                         div()
                             .px_3()
                             .py_2()
                             .rounded(px(6.0))
                             .border_1()
-                            .border_color(theme.colors.border)
-                            .bg(theme.colors.secondary.opacity(0.35))
+                            .border_color(if is_checked {
+                                self.palette.accent.opacity(0.55)
+                            } else {
+                                theme.colors.border
+                            })
+                            .bg(self.palette.bg_card)
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_2p5()
+                            .child(
+                                Checkbox::new(SharedString::from(format!("adopt-chk-{gid}")))
+                                    .checked(is_checked)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.selected_untracked_ids.remove(&gid_toggle) {
+                                            this.selected_untracked_ids.insert(gid_toggle.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
-                                    .child(div().text_base().font_semibold().child(g.suggested_name.clone()))
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .truncate()
+                                            .child(g.suggested_name.clone()),
+                                    )
                                     .child(
                                         div()
                                             .text_sm()
                                             .text_color(theme.colors.muted_foreground)
-                                            .child(format!(
-                                                "{} • {}",
-                                                g.suggested_category,
-                                                plural(g.files.len(), "archivo", "archivos")
-                                            )),
+                                            .truncate()
+                                            .child(subtitle),
                                     ),
                             )
                     })),
@@ -1034,9 +1239,9 @@ impl ModControlerApp {
                         Button::new("adopt-all")
                             .small()
                             .primary()
-                            .disabled(groups.is_empty())
+                            .disabled(selected_count == 0)
                             .icon(IconName::ShieldCheck)
-                            .label("Adoptar todos en catálogo")
+                            .label(format!("Adoptar seleccionados ({selected_count})"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.adopt_all_untracked(window, cx);
                             })),
@@ -1112,7 +1317,7 @@ impl ModControlerApp {
                             } else {
                                 self.palette.danger.opacity(0.4)
                             })
-                            .bg(theme.colors.secondary.opacity(0.3))
+                            .bg(self.palette.bg_card)
                             .flex()
                             .flex_col()
                             .gap_0p5()
@@ -1153,11 +1358,18 @@ impl ModControlerApp {
             .map(|g| g.name.clone())
             .unwrap_or_else(|| link.game_domain.clone());
 
+        let link_for_install = link.clone();
+        let can_direct_nexus = self.nexus_account.is_some() && link.file_id.is_some();
+        let target_game_id = link
+            .matched_game_id
+            .clone()
+            .or_else(|| self.active_game_id.clone());
+
         div()
             .id("nxm-prompt-card")
             .w(px(560.0))
             .p_5()
-            .rounded(px(10.0))
+            .rounded(px(8.0))
             .bg(theme.colors.popover)
             .border_1()
             .border_color(self.palette.accent.opacity(0.6))
@@ -1185,10 +1397,10 @@ impl ModControlerApp {
             .child(
                 div()
                     .p_3()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(theme.colors.border)
-                    .bg(theme.colors.secondary.opacity(0.35))
+                    .bg(self.palette.bg_card)
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1209,6 +1421,43 @@ impl ModControlerApp {
                             ),
                     ),
             )
+            .when(can_direct_nexus && target_game_id.is_some(), |box_div| {
+                let gid = target_game_id.clone().unwrap_or_default();
+                let nxm_link = link_for_install.clone();
+                box_div.child(
+                    div()
+                        .p_3()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(self.palette.accent.opacity(0.45))
+                        .bg(self.palette.accent.opacity(0.1))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .child("Tu cuenta de Nexus está conectada. Puedes descargar e instalar este archivo automáticamente con su portada."),
+                        )
+                        .child(
+                            Button::new("nxm-direct-install-btn")
+                                .small()
+                                .primary()
+                                .icon(IconName::Download)
+                                .label("Descargar e instalar")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.nexus_install_nxm_direct(
+                                        gid.clone(),
+                                        nxm_link.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+            })
             .when(!candidates.is_empty(), |box_div| {
                 box_div.child(
                     div()
@@ -1298,6 +1547,16 @@ impl ModControlerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.scan_steam_games_internal(steam_path, true, window, cx);
+    }
+
+    pub fn scan_steam_games_internal(
+        &mut self,
+        steam_path: Option<String>,
+        notify_result: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let core = self.core.clone();
         self.game_selector_state.steam_scanning = true;
         cx.notify();
@@ -1311,19 +1570,22 @@ impl ModControlerApp {
                 app.game_selector_state.steam_scanning = false;
                 match res {
                     Ok(games) => {
-                        app.notify_user(
-                            "info",
-                            format!(
-                                "{} {} en Steam.",
-                                plural(games.len(), "juego", "juegos"),
-                                if games.len() == 1 { "encontrado" } else { "encontrados" }
-                            ),
-                            window,
-                            cx,
-                        );
+                        if notify_result {
+                            app.notify_user(
+                                "info",
+                                format!(
+                                    "{} {} en Steam.",
+                                    plural(games.len(), "juego", "juegos"),
+                                    if games.len() == 1 { "encontrado" } else { "encontrados" }
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
                         app.game_selector_state.steam_games = games;
                     }
-                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                    Err(e) if notify_result => app.notify_user("error", e.to_string(), window, cx),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -1355,35 +1617,100 @@ impl ModControlerApp {
         cx: &mut Context<Self>,
     ) {
         let core = self.core.clone();
-        let payload = NewCustomGamePayload {
-            name,
-            game_path: path,
-            exe_name: String::new(),
-            mod_folder: "mods".to_string(),
-            icon: Some("Gamepad2".to_string()),
-            banner_color: None,
-            steam_app_id: u32::try_from(app_id).ok(),
-        };
+        let rt = self.runtime.clone();
+        self.game_selector_state.steam_importing = true;
+        cx.notify();
+
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { core.add_custom_game_sync(payload) })
+                .spawn(async move {
+                    rt.block_on(async move { core.import_steam_game(name, path, app_id).await })
+                })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                app.game_selector_state.steam_importing = false;
                 match res {
                     Ok(prof) => {
-                        app.active_overlay = None;
+                        for sg in &mut app.game_selector_state.steam_games {
+                            if sg.app_id == app_id {
+                                sg.matched_profile_id = Some(prof.id.clone());
+                            }
+                        }
+                        let domain_note = prof
+                            .nexus_domain
+                            .as_deref()
+                            .map(|d| format!(" · Nexus: {d}"))
+                            .unwrap_or_default();
                         app.notify_user(
                             "success",
-                            format!("Perfil '{}' creado.", prof.name),
+                            format!("'{}' importado ({:?}{domain_note}).", prof.name, prof.engine),
                             window,
                             cx,
                         );
                         app.active_game_id = Some(prof.id.clone());
                         app.reload_games_and_refresh(window, cx);
+                        app.refresh_game_images(prof.id, false, window, cx);
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_all_steam_games(
+        &mut self,
+        batch: Vec<(String, String, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if batch.is_empty() {
+            return;
+        }
+        let core = self.core.clone();
+        let rt = self.runtime.clone();
+        self.game_selector_state.steam_importing = true;
+        self.active_operation = Some(format!("Importando {} juegos de Steam...", batch.len()));
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move { core.import_steam_games_batch(batch).await })
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.game_selector_state.steam_importing = false;
+                app.active_operation = None;
+                match res {
+                    Ok(imported) => {
+                        for prof in &imported {
+                            if let Some(app_id) = prof.steam_app_id {
+                                for sg in &mut app.game_selector_state.steam_games {
+                                    if sg.app_id == u64::from(app_id) {
+                                        sg.matched_profile_id = Some(prof.id.clone());
+                                    }
+                                }
+                            }
+                        }
+                        app.notify_user(
+                            "success",
+                            format!(
+                                "{} importados con detección de motor y portadas.",
+                                plural(imported.len(), "juego", "juegos")
+                            ),
+                            window,
+                            cx,
+                        );
+                        app.reload_games_and_refresh(window, cx);
+                        app.resolve_all_game_images(window, cx);
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1410,10 +1737,7 @@ impl ModControlerApp {
         let name = self.custom_name_input.read(cx).value().trim().to_string();
         let game_path = self.custom_path_input.read(cx).value().trim().to_string();
         let exe_name = self.custom_exe_input.read(cx).value().trim().to_string();
-        let mut mod_folder = self.custom_mod_folder_input.read(cx).value().trim().to_string();
-        if mod_folder.is_empty() {
-            mod_folder = "mods".to_string();
-        }
+        let mod_folder = self.custom_mod_folder_input.read(cx).value().trim().to_string();
         if name.is_empty() || game_path.is_empty() {
             self.notify_user(
                 "warning",
@@ -1431,6 +1755,7 @@ impl ModControlerApp {
             icon: Some("Gamepad2".to_string()),
             banner_color: None,
             steam_app_id: None,
+            nexus_domain: None,
         };
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -1441,7 +1766,7 @@ impl ModControlerApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(prof) => {
-                        app.game_selector_state.show_add_custom = false;
+                        app.game_selector_state.active_tab = GameSelectorTab::MyGames;
                         app.active_overlay = None;
                         app.active_game_id = Some(prof.id.clone());
                         app.notify_user(
@@ -1466,6 +1791,7 @@ impl ModControlerApp {
         cx: &mut Context<Self>,
     ) {
         let core = self.core.clone();
+        let removed_id = game_id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -1474,6 +1800,11 @@ impl ModControlerApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(true) => {
+                        for sg in &mut app.game_selector_state.steam_games {
+                            if sg.matched_profile_id.as_deref() == Some(removed_id.as_str()) {
+                                sg.matched_profile_id = None;
+                            }
+                        }
                         app.notify_user("info", "Perfil eliminado.", window, cx);
                         app.reload_games_and_refresh(window, cx);
                     }
@@ -1492,8 +1823,12 @@ impl ModControlerApp {
         let group_ids: Vec<String> = self
             .untracked_groups
             .iter()
+            .filter(|g| self.selected_untracked_ids.contains(&g.group_id))
             .map(|g| g.group_id.clone())
             .collect();
+        if group_ids.is_empty() {
+            return;
+        }
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = cx

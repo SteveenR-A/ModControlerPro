@@ -93,6 +93,7 @@ pub fn atomic_deploy(source: &Path, target: &Path) -> io::Result<()> {
     if size >= HARDLINK_THRESHOLD_BYTES
         && !is_mutable_config_file(target)
         && same_volume(source, parent)
+        && protect_hardlink_source(source)
     {
         let temp_dir = tempfile::Builder::new().prefix(".mcp-link-").tempdir_in(parent)?;
         let staged_link = temp_dir.path().join("staged");
@@ -103,6 +104,27 @@ pub fn atomic_deploy(source: &Path, target: &Path) -> io::Result<()> {
     }
 
     atomic_copy(source, target)
+}
+
+#[cfg(unix)]
+fn protect_hardlink_source(source: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::metadata(source) else {
+        return false;
+    };
+    let mut perms = meta.permissions();
+    let mode = perms.mode();
+    let ro_mode = mode & !0o222;
+    if mode == ro_mode {
+        return true;
+    }
+    perms.set_mode(ro_mode);
+    fs::set_permissions(source, perms).is_ok()
+}
+
+#[cfg(not(unix))]
+fn protect_hardlink_source(_source: &Path) -> bool {
+    true
 }
 
 pub fn relative_path(value: &str) -> io::Result<PathBuf> {
@@ -271,5 +293,17 @@ mod tests {
         fs::write(&src_cfg, b"[GENERAL]\n").unwrap();
         atomic_deploy(&src_cfg, &dst_cfg).unwrap();
         assert_eq!(fs::read(&dst_cfg).unwrap(), b"[GENERAL]\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&src_bin).unwrap().permissions().mode();
+            assert_eq!(mode & 0o222, 0, "hardlink source should be read-only");
+            // Replacing with a new payload atomically still works over read-only targets
+            let replacement = temp.path().join("mod_v2.pak");
+            fs::write(&replacement, vec![0xCDu8; 600 * 1024]).unwrap();
+            atomic_deploy(&replacement, &dst_bin).unwrap();
+            assert_eq!(fs::read(&dst_bin).unwrap()[0], 0xCD);
+        }
     }
 }

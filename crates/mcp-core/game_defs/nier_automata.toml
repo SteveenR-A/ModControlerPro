@@ -1,0 +1,88 @@
+id = "nier_automata"
+name = "NieR: Automata"
+nexus_domain = "nierautomata"
+engine = "platinum_nier"
+icon = "Sword"
+banner_color = "#d4b26f"
+banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/524220/header.jpg"
+steam_app_id = 524220
+process_names = ["NieRAutomata.exe"]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\NieRAutomata"
+vortex_subpath = "nierautomata"
+supports_reshade = true
+supports_vortex_bridge = true
+safe_reset_targets = [
+  "data/pl/pl0*.*",
+  "data/wp/wp*.*",
+  "LodMod.*",
+  "wax.*",
+  "wax/*.*",
+  "xinput1_4.dll",
+  "dinput8.dll",
+  "dxgi.dll",
+]
+
+[[categories]]
+id = "2B"
+label = "2B Outfits"
+target_dir = "data/pl"
+file_patterns = ["pl000d.*", "pl0000.*", "pl001d.*", "pl0010.*"]
+primary_file = "pl000d.dtt"
+slot_based = true
+
+[[categories]]
+id = "A2"
+label = "A2 Outfits"
+target_dir = "data/pl"
+file_patterns = ["pl010d.*", "pl0100.*", "pl011d.*", "pl0110.*"]
+primary_file = "pl010d.dtt"
+slot_based = true
+
+[[categories]]
+id = "9S"
+label = "9S Outfits"
+target_dir = "data/pl"
+file_patterns = ["pl020d.*", "pl0200.*", "pl021d.*", "pl0210.*"]
+primary_file = "pl020d.dtt"
+slot_based = true
+
+[[categories]]
+id = "Weapon"
+label = "Armas"
+target_dir = "data/wp"
+file_patterns = ["wp*.*"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "ReShade"
+label = "ReShade Presets"
+target_dir = ""
+file_patterns = ["*.ini", "*.fx"]
+primary_file = "ReShade.ini"
+slot_based = true
+
+[[categories]]
+id = "Texture"
+label = "HD Texturas (Special K)"
+target_dir = "SK_Res/inject/textures/NieRAutomata.exe"
+file_patterns = ["*.dds"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Plugins"
+label = "Plugins (WAX / LodMod / Limit Break)"
+target_dir = ""
+file_patterns = [
+  "LodMod.*",
+  "wax.*",
+  "wax/*.*",
+  "NieRAutomata.exe",
+  "xinput1_4.dll",
+  "dinput8.dll",
+  "dxgi.dll",
+  "*.asi",
+]
+primary_file = "LodMod.ini"
+slot_based = false

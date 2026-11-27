@@ -23,10 +23,11 @@ impl ModControlerApp {
             .unwrap_or_else(|| "Seleccionar juego".to_string());
         let nexus_tooltip = active_game
             .as_ref()
-            .map(|g| format!("Abrir {} en Nexus Mods", g.name))
-            .unwrap_or_else(|| "Abrir Nexus Mods".to_string());
+            .map(|g| format!("Explorar e instalar mods de {} desde Nexus Mods", g.name))
+            .unwrap_or_else(|| "Explorar Nexus Mods dentro de la aplicación".to_string());
         let has_game = active_game.is_some();
         let active_op = self.active_operation.clone();
+        let active_dl_count = self.active_downloads_count();
         let ui_scale = self.ui_scale;
         let reduce_motion = self.reduce_motion;
         let hide_empty = self.hide_empty_categories;
@@ -34,7 +35,7 @@ impl ModControlerApp {
 
         let active_thumb = active_game
             .as_ref()
-            .map(|g| self.render_game_thumbnail(g, 18.0, false, 4.0, cx));
+            .map(|g| self.render_game_thumbnail(g, 20.0, false, 4.0, cx));
 
         TitleBar::new().child(
             div()
@@ -94,18 +95,31 @@ impl ModControlerApp {
                                             div()
                                                 .max_w(px(210.0))
                                                 .truncate()
-                                                .text_xs()
+                                                .text_sm()
                                                 .font_medium()
                                                 .text_color(theme.colors.foreground)
                                                 .child(game_label),
                                         )
                                         .child(
                                             Icon::new(IconName::ChevronDown)
-                                                .size(px(12.0))
+                                                .size(px(13.0))
                                                 .text_color(theme.colors.muted_foreground),
                                         ),
                                 ),
                         )
+                        .when(active_dl_count > 0, |this| {
+                            this.child(
+                                Button::new("titlebar-downloads-pill")
+                                    .xsmall()
+                                    .outline()
+                                    .icon(IconName::Download)
+                                    .label(format!("{active_dl_count} desc."))
+                                    .tooltip("Ver progreso en Gestor de Descargas")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.select_tab(NavTab::Downloads, window, cx);
+                                    })),
+                            )
+                        })
                         .when_some(active_op, |this, op_text| {
                             this.child(
                                 div()
@@ -148,7 +162,7 @@ impl ModControlerApp {
                         .small()
                         .compact()
                         .ghost()
-                        .text_xs()
+                        .text_sm()
                         .icon(IconName::Search)
                         .label("Comandos (Ctrl+K)")
                         .tooltip("Abrir paleta rápida de comandos, juegos y temas (Ctrl+K)")
@@ -166,12 +180,12 @@ impl ModControlerApp {
                                 .small()
                                 .compact()
                                 .outline()
-                                .text_xs()
-                                .icon(IconName::ExternalLink)
-                                .label("Nexus Mods")
+                                .text_sm()
+                                .icon(IconName::Compass)
+                                .label("Explorar Nexus")
                                 .tooltip(nexus_tooltip)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_nexus_mods(None, window, cx);
+                                    this.select_tab(NavTab::Nexus, window, cx);
                                 })),
                         )
                         .when(has_game, |this| {
@@ -180,7 +194,7 @@ impl ModControlerApp {
                                     .small()
                                     .compact()
                                     .secondary()
-                                    .text_xs()
+                                    .text_sm()
                                     .icon(IconName::Plus)
                                     .label("Importar")
                                     .tooltip("Importar archivo de mod (.zip, .7z, .rar)")
@@ -193,8 +207,8 @@ impl ModControlerApp {
                                     .small()
                                     .compact()
                                     .primary()
-                                    .text_xs()
-                                    .px_2()
+                                    .text_sm()
+                                    .px_2p5()
                                     .icon(IconName::Play)
                                     .label("Jugar")
                                     .tooltip("Iniciar el juego activo")
@@ -232,6 +246,17 @@ impl ModControlerApp {
                                                 .on_click(move |_, window, cx| {
                                                     e.update(cx, |app, cx| {
                                                         app.open_untracked_adoption(window, cx);
+                                                    });
+                                                }),
+                                        );
+
+                                        let e = app_entity.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Enriquecer portadas desde Nexus")
+                                                .icon(Icon::new(IconName::Sparkles))
+                                                .on_click(move |_, window, cx| {
+                                                    e.update(cx, |app, cx| {
+                                                        app.nexus_enrich_active_library(window, cx);
                                                     });
                                                 }),
                                         );

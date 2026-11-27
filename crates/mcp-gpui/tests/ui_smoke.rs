@@ -66,7 +66,8 @@ fn decode_local_image_converts_png_and_rejects_corrupt_bytes() {
 fn all_twelve_themes_apply_without_panic(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        assert_eq!(THEMES.len(), 12);
+        assert!(THEMES.len() >= 12);
+        assert!(THEMES.iter().any(|t| t.id == "catppuccin_latte" && t.is_light));
         for spec in THEMES {
             let palette = apply_theme(spec.id, cx);
             assert_eq!(palette.def.id, spec.id);
@@ -371,16 +372,16 @@ fn all_twelve_themes_meet_wcag_aa_contrast_and_button_tokens(cx: &mut TestAppCon
             ] {
                 let main_ratio = contrast_ratio_hsla(p.text_main, bg);
                 assert!(
-                    main_ratio >= 4.5,
-                    "theme {} text_main vs {} ratio {:.2} < 4.5",
+                    main_ratio >= 7.0,
+                    "theme {} text_main vs {} ratio {:.2} < 7.0",
                     spec.id,
                     bg_name,
                     main_ratio
                 );
                 let muted_ratio = contrast_ratio_hsla(p.text_muted, bg);
                 assert!(
-                    muted_ratio >= 4.5,
-                    "theme {} text_muted vs {} ratio {:.2} < 4.5",
+                    muted_ratio >= 5.0,
+                    "theme {} text_muted vs {} ratio {:.2} < 5.0",
                     spec.id,
                     bg_name,
                     muted_ratio
@@ -459,9 +460,10 @@ fn bulk_bar_toast_stack_and_reduce_motion_work(cx: &mut TestAppContext) {
         assert!(cx.reduce_motion());
         assert!(core.load_ui_settings_sync().reduce_motion);
 
-        // Toasts flotantes muestran pila y permiten cierre manual
+        // Toasts flotantes muestran pila, registran actividad y permiten cierre manual
         app.update(cx, |state, cx| {
-            state.push_toast("success", "Mod activado", None, window, cx);
+            state.active_game_id = Some("nier_automata".to_string());
+            state.push_toast("warning", "Mod activado con aviso", None, window, cx);
         });
         window.render_frame(cx);
         let tid = app.read_with(cx, |s, _| s.toasts[0].id);
@@ -473,6 +475,14 @@ fn bulk_bar_toast_stack_and_reduce_motion_work(cx: &mut TestAppContext) {
         assert!(window.try_find(("toast-close", tid)).is_none());
     })
     .expect("bulk_bar_toast_stack_and_reduce_motion_work");
+
+    // Verify background activity write from push_toast settles cleanly
+    cx.run_until_parked();
+    let recorded = core.get_activity_sync("nier_automata").unwrap_or_default();
+    assert!(
+        recorded.iter().any(|e| e.level == "warning" && e.message == "Mod activado con aviso"),
+        "expected toast warning to be recorded in activity log"
+    );
 }
 
 #[gpui_kit::test]
@@ -607,4 +617,375 @@ fn silent_refresh_avoids_loading_flicker_and_preserves_pinned_order(cx: &mut Tes
         });
     })
     .expect("silent_refresh_avoids_loading_flicker_and_preserves_pinned_order");
+}
+
+#[gpui_kit::test]
+fn stellar_blade_and_nexus_explorer_render_cleanly(cx: &mut TestAppContext) {
+    use mcp_core::engine::nexus::{
+        NexusModDetail, NexusModFile, NexusModRequirement, NexusModSummary,
+    };
+
+    let (_dir, core, runtime) = temp_core_and_runtime();
+    let games = core.get_games_sync().expect("games loaded");
+    let sb = games
+        .iter()
+        .find(|g| g.id == "stellar_blade")
+        .expect("stellar_blade profile present");
+    assert_eq!(sb.nexus_domain.as_deref(), Some("stellarblade"));
+
+    let settings = UiSettings {
+        active_game_id: Some("stellar_blade".to_string()),
+        ..Default::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+    });
+
+    let mut view_entity = None;
+    let window = cx.add_window(|window, cx| {
+        let palette = apply_theme_with_scale(&settings.theme_id, settings.ui_scale, cx);
+        let app = cx.new(|cx| {
+            ModControlerApp::new(
+                core.clone(),
+                runtime.clone(),
+                palette,
+                settings.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        view_entity = Some(app.clone());
+        TestRoot { inner: app }
+    });
+    let app = view_entity.expect("view initialized");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        app.update(cx, |state, cx| {
+            let summary = NexusModSummary {
+                mod_id: 1496,
+                game_id: 7804,
+                game_domain: "stellarblade".to_string(),
+                name: "CNS - Custom Nanosuit System".to_string(),
+                version: "2.2".to_string(),
+                author: "DekitaRPG".to_string(),
+                summary: "Custom nanosuit selector".to_string(),
+                picture_url: None,
+                thumbnail_url: None,
+                downloads: 848_189,
+                endorsements: 13_747,
+                adult_content: false,
+                category_name: Some("User Interface".to_string()),
+                updated_at: None,
+            };
+            let foreign_summary = NexusModSummary {
+                mod_id: 9999,
+                game_id: 9123,
+                game_domain: "hollowknightsilksong".to_string(),
+                name: "Silksong Foreign Mod".to_string(),
+                version: "1.0".to_string(),
+                author: "Author".to_string(),
+                summary: "Should not appear in Stellar Blade".to_string(),
+                picture_url: None,
+                thumbnail_url: None,
+                downloads: 100,
+                endorsements: 10,
+                adult_content: false,
+                category_name: None,
+                updated_at: None,
+            };
+            state.nexus_results = vec![summary.clone(), foreign_summary];
+            state.nexus_thumb_paths.insert(("stellarblade".to_string(), 1496), "/tmp/sb.jpg".to_string());
+            state.nexus_thumb_paths.insert(("hollowknightsilksong".to_string(), 1496), "/tmp/hk.jpg".to_string());
+            state.nexus_total_count = 1;
+            state.nexus_selected_mod_id = Some(1496);
+            state.nexus_selected_detail = Some(NexusModDetail {
+                summary,
+                description_plain: "Allows custom nanosuits.\n\nIncludes full gallery.".to_string(),
+                files: vec![NexusModFile {
+                    file_id: 13020,
+                    name: "CustomNanosuitSystem".to_string(),
+                    version: "2.2".to_string(),
+                    category: "MAIN".to_string(),
+                    size_bytes: 8_321_143,
+                    file_name: "CustomNanosuitSystem-1496-2-2.zip".to_string(),
+                    is_primary: true,
+                    description: "Main archive".to_string(),
+                    uploaded_at: Some(1_752_883_399),
+                    virus_status: Some("VERIFIED".to_string()),
+                    total_downloads: 848_189,
+                    unique_downloads: 610_000,
+                    changelog: None,
+                }],
+                web_url: "https://www.nexusmods.com/stellarblade/mods/1496".to_string(),
+                created_at: Some("2025-07-19T00:25:58Z".to_string()),
+                updated_at: Some("2026-02-14T18:31:37Z".to_string()),
+                uploader_name: Some("Dekita".to_string()),
+                unique_downloads: 610_000,
+                virus_status: Some("VERIFIED".to_string()),
+                gallery_urls: vec!["https://example.com/1.jpg".to_string()],
+                requirements: vec![NexusModRequirement {
+                    mod_id: None,
+                    mod_name: "UE4SS".to_string(),
+                    url: Some("https://github.com/Chrisr0/RE-UE4SS".to_string()),
+                    notes: String::new(),
+                    external: true,
+                }],
+                ..Default::default()
+            });
+            state.select_tab(NavTab::Nexus, window, cx);
+        });
+        window.render_frame(cx);
+
+        assert!(window.try_find("nx-card-9999").is_none(), "foreign game card leaked into Nexus grid");
+        app.read_with(cx, |state, _| {
+            assert_eq!(
+                state.nexus_thumb_paths.get(&("stellarblade".to_string(), 1496)).map(String::as_str),
+                Some("/tmp/sb.jpg")
+            );
+            assert_eq!(
+                state.nexus_thumb_paths.get(&("hollowknightsilksong".to_string(), 1496)).map(String::as_str),
+                Some("/tmp/hk.jpg")
+            );
+        });
+        assert!(window.try_find("nexus-search-btn").is_some(), "missing nexus-search-btn");
+        assert!(window.try_find("nx-prev-page").is_some(), "missing nx-prev-page");
+        assert!(window.try_find("nx-next-page").is_some(), "missing nx-next-page");
+        assert!(window.try_find("nx-close-inspector").is_some(), "missing nx-close-inspector");
+        assert!(window.try_find("nx-detail-open-full").is_some(), "missing nx-detail-open-full");
+        assert!(window.try_find("nx-detail-open-web").is_some(), "missing nx-detail-open-web");
+        assert!(window.try_find("nx-dl-13020").is_some(), "missing nx-dl-13020");
+
+        app.update(cx, |state, cx| {
+            state.nexus_full_view = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("nx-full-back").is_some(), "missing nx-full-back");
+        assert!(window.try_find("nx-full-open-web").is_some(), "missing nx-full-open-web");
+        assert!(window.try_find("nx-full-tab-desc").is_some(), "missing nx-full-tab-desc");
+        assert!(window.try_find("nx-full-tab-files").is_some(), "missing nx-full-tab-files");
+        assert!(window.try_find("nx-full-tab-images").is_some(), "missing nx-full-tab-images");
+        assert!(window.try_find("nx-full-tab-logs").is_some(), "missing nx-full-tab-logs");
+        assert!(window.try_find("nx-full-tab-stats").is_some(), "missing nx-full-tab-stats");
+        assert!(window.try_find("nx-full-open-posts").is_some(), "missing nx-full-open-posts");
+        assert!(window.try_find("nx-full-open-bugs").is_some(), "missing nx-full-open-bugs");
+
+        app.update(cx, |state, cx| {
+            state.nexus_full_view = false;
+            state.settings_subtab = SettingsTab::Nexus;
+            state.select_tab(NavTab::Settings, window, cx);
+        });
+        window.render_frame(cx);
+
+        assert!(window.try_find("nexus-connect-btn").is_some());
+        assert!(window.try_find("nexus-register-nxm-btn").is_some());
+        assert!(window.try_find("nexus-enrich-btn").is_some());
+    })
+    .expect("stellar_blade_and_nexus_explorer_render_cleanly");
+}
+
+#[gpui_kit::test]
+fn steam_import_tab_renders_batch_and_single_import_controls(cx: &mut TestAppContext) {
+    use mcp_core::engine::steam_detector::SteamGameDetected;
+    use mcp_gpui::views::overlays::GameSelectorTab;
+
+    let (_dir, core, runtime) = temp_core_and_runtime();
+    let settings = UiSettings::default();
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+    });
+
+    let mut view_entity = None;
+    let window = cx.add_window(|window, cx| {
+        let palette = apply_theme_with_scale(&settings.theme_id, settings.ui_scale, cx);
+        let app = cx.new(|cx| {
+            ModControlerApp::new(
+                core.clone(),
+                runtime.clone(),
+                palette,
+                settings.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        view_entity = Some(app.clone());
+        TestRoot { inner: app }
+    });
+    let app = view_entity.expect("view initialized");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        app.update(cx, |state, cx| {
+            state.active_overlay = Some(ActiveOverlay::GameSelector);
+            state.game_selector_state.active_tab = GameSelectorTab::SteamImport;
+            state.game_selector_state.steam_scanning = false;
+            state.game_selector_state.steam_games = vec![
+                SteamGameDetected {
+                    app_id: 1245620,
+                    name: "ELDEN RING".to_string(),
+                    install_dir: "ELDEN RING".to_string(),
+                    path: "/tmp/Steam/common/ELDEN RING".to_string(),
+                    is_installed: true,
+                    matched_profile_id: None,
+                    image_url: None,
+                },
+                SteamGameDetected {
+                    app_id: 524220,
+                    name: "NieR:Automata".to_string(),
+                    install_dir: "NieRAutomata".to_string(),
+                    path: "/tmp/Steam/common/NieRAutomata".to_string(),
+                    is_installed: true,
+                    matched_profile_id: Some("nier_automata".to_string()),
+                    image_url: None,
+                },
+            ];
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        assert!(window.try_find("gs-tab-my-games").is_some());
+        assert!(window.try_find("gs-tab-steam").is_some());
+        assert!(window.try_find("gs-import-all-steam").is_some());
+        assert!(window.try_find("sg-add-0").is_some());
+        assert!(window.try_find("sg-use-1").is_some());
+        assert!(window.try_find("gs-close").is_some());
+    })
+    .expect("steam_import_tab_renders_batch_and_single_import_controls");
+}
+
+#[gpui_kit::test]
+fn downloads_embedded_reshade_selective_adoption_and_inspector_gallery_render(
+    cx: &mut TestAppContext,
+) {
+    use mcp_core::engine::adoption::{UntrackedFile, UntrackedModGroup};
+    use mcp_core::engine::catalog::{ModComponent, ModItem};
+    use mcp_gpui::views::app::SettingsTab;
+    use mcp_gpui::views::downloads::{DownloadStatus, DownloadTask};
+
+    let (_dir, core, runtime) = temp_core_and_runtime();
+    let settings = UiSettings {
+        active_game_id: Some("stellar_blade".to_string()),
+        ..Default::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+    });
+
+    let mut view_entity = None;
+    let window = cx.add_window(|window, cx| {
+        let palette = apply_theme_with_scale(&settings.theme_id, settings.ui_scale, cx);
+        let app = cx.new(|cx| {
+            ModControlerApp::new(
+                core.clone(),
+                runtime.clone(),
+                palette,
+                settings.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        view_entity = Some(app.clone());
+        TestRoot { inner: app }
+    });
+    let app = view_entity.expect("view initialized");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        // 1) Downloads view + bottom-left sidebar download progress indicator
+        app.update(cx, |state, cx| {
+            state.downloads.push(DownloadTask {
+                id: 77,
+                mod_name: "Custom Nanosuit".to_string(),
+                file_name: "cns.zip".to_string(),
+                bytes_downloaded: 512_000,
+                total_bytes: Some(1_024_000),
+                stage_label: "Descargando...".to_string(),
+                status: DownloadStatus::Downloading,
+                error: None,
+                retry_source: None,
+            });
+            state.select_tab(NavTab::Downloads, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-dl-progress").is_some(), "missing sidebar-dl-progress");
+        assert!(window.try_find("dl-open-folder").is_some(), "missing dl-open-folder");
+        assert!(window.try_find("dl-clear-finished").is_some(), "missing dl-clear-finished");
+        assert!(window.try_find("dl-goto-nexus").is_some(), "missing dl-goto-nexus");
+
+        // 2) Settings -> General contains ReShade section
+        app.update(cx, |state, cx| {
+            state.settings_subtab = SettingsTab::General;
+            state.select_tab(NavTab::Settings, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("reshade-refresh").is_some(), "missing reshade-refresh");
+        assert!(window.try_find("toggle-black-screen").is_some(), "missing toggle-black-screen");
+        assert!(window.try_find("toggle-dxgi-d3d11").is_some(), "missing toggle-dxgi-d3d11");
+
+        // 3) Inspector multi-cover gallery & multi-package controls
+        app.update(cx, |state, cx| {
+            let item = ModItem {
+                name: "Pack Suits".to_string(),
+                category: "Skin".to_string(),
+                preview_image: Some("a.png".to_string()),
+                preview_images: vec!["a.png".to_string(), "b.png".to_string()],
+                components: vec![
+                    ModComponent {
+                        id: "pkg_red".to_string(),
+                        name: "Red Variant".to_string(),
+                        category: "Skin".to_string(),
+                        files: vec!["red.pak".to_string()],
+                        is_active: true,
+                        preview_image: None,
+                    },
+                    ModComponent {
+                        id: "pkg_blue".to_string(),
+                        name: "Blue Variant".to_string(),
+                        category: "Skin".to_string(),
+                        files: vec!["blue.pak".to_string()],
+                        is_active: false,
+                        preview_image: None,
+                    },
+                ],
+                ..Default::default()
+            };
+            state
+                .catalog
+                .get_or_insert_with(Default::default)
+                .add_or_update(item);
+            state.inspected_mod = Some(("Skin".to_string(), "Pack Suits".to_string()));
+            state.select_tab(NavTab::Library, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("insp-add-gallery").is_some(), "missing insp-add-gallery");
+        assert!(window.try_find("comp-cov-pkg_red").is_some(), "missing comp-cov-pkg_red");
+        assert!(window.try_find("comp-pkg_blue").is_some(), "missing comp-pkg_blue");
+
+        // 4) Selective untracked adoption modal
+        app.update(cx, |state, cx| {
+            state.untracked_groups = vec![UntrackedModGroup {
+                group_id: "grp_1".to_string(),
+                suggested_name: "External Outfit".to_string(),
+                suggested_category: "Skin".to_string(),
+                files: vec![UntrackedFile {
+                    file_name: "outfit_P.pak".to_string(),
+                    full_path: "/tmp/outfit_P.pak".to_string(),
+                    size_bytes: 2048,
+                    relative_game_path: "SB/Content/Paks/~mods/outfit_P.pak".to_string(),
+                }],
+                total_size_bytes: 2048,
+            }];
+            state.selected_untracked_ids.insert("grp_1".to_string());
+            state.active_overlay = Some(ActiveOverlay::UntrackedAdoption);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("adopt-chk-grp_1").is_some(), "missing adopt-chk-grp_1");
+        assert!(window.try_find("adopt-all").is_some(), "missing adopt-all");
+    })
+    .expect("downloads_embedded_reshade_selective_adoption_and_inspector_gallery_render");
 }

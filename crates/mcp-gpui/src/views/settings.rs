@@ -10,6 +10,25 @@ use gpui_kit::*;
 use crate::theme::{effective_font_size, THEMES, UI_SCALE_PRESETS};
 use crate::views::app::{ModControlerApp, NavTab, SettingsTab};
 
+fn format_unix_timestamp(ts: u64) -> String {
+    let days_since_epoch = (ts / 86_400) as i64;
+    let secs_of_day = ts % 86_400;
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    // Howard Hinnant civil-from-days algorithm
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02} UTC")
+}
+
 impl ModControlerApp {
     pub fn refresh_settings_subtab_data(
         &mut self,
@@ -24,12 +43,16 @@ impl ModControlerApp {
 
         match subtab {
             SettingsTab::Diagnostics => {
+                let req_game_id = game_id.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let res = cx
                         .background_executor()
                         .spawn(async move { core.diagnose_game_sync(&game_id) })
                         .await;
                     let _ = this.update_in(cx, |app, window, cx| {
+                        if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                            return;
+                        }
                         match res {
                             Ok(report) => app.diagnostic_report = Some(report),
                             Err(e) => app.notify_user("error", e.to_string(), window, cx),
@@ -40,6 +63,7 @@ impl ModControlerApp {
                 .detach();
             }
             SettingsTab::Backups => {
+                let req_game_id = game_id.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let res = cx
                         .background_executor()
@@ -50,6 +74,9 @@ impl ModControlerApp {
                         })
                         .await;
                     let _ = this.update_in(cx, |app, window, cx| {
+                        if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                            return;
+                        }
                         match res {
                             Ok((catalog, profiles)) => {
                                 app.backups_catalog = catalog;
@@ -63,12 +90,16 @@ impl ModControlerApp {
                 .detach();
             }
             SettingsTab::Activity => {
+                let req_game_id = game_id.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let res = cx
                         .background_executor()
                         .spawn(async move { core.get_activity_sync(&game_id) })
                         .await;
                     let _ = this.update_in(cx, |app, window, cx| {
+                        if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                            return;
+                        }
                         match res {
                             Ok(entries) => app.activity_entries = entries,
                             Err(e) => app.notify_user("error", e.to_string(), window, cx),
@@ -78,7 +109,12 @@ impl ModControlerApp {
                 })
                 .detach();
             }
-            SettingsTab::General | SettingsTab::Themes => {}
+            SettingsTab::General => {
+                if self.active_game().is_some_and(|g| g.supports_reshade) {
+                    self.load_reshade_status(window, cx);
+                }
+            }
+            SettingsTab::Nexus | SettingsTab::Themes => {}
         }
     }
 
@@ -247,6 +283,7 @@ impl ModControlerApp {
         let theme = cx.theme().clone();
         let subtabs = [
             (SettingsTab::General, "General", IconName::FolderCog),
+            (SettingsTab::Nexus, "Nexus Mods", IconName::KeyRound),
             (SettingsTab::Themes, "Apariencia", IconName::Palette),
             (SettingsTab::Diagnostics, "Diagnóstico", IconName::Stethoscope),
             (SettingsTab::Backups, "Backups", IconName::ArchiveRestore),
@@ -310,6 +347,7 @@ impl ModControlerApp {
                     .overflow_y_scrollbar()
                     .child(match self.settings_subtab {
                         SettingsTab::General => self.render_settings_general(window, cx).into_any_element(),
+                        SettingsTab::Nexus => self.render_settings_nexus(cx).into_any_element(),
                         SettingsTab::Themes => self.render_settings_themes(cx).into_any_element(),
                         SettingsTab::Diagnostics => self.render_settings_diagnostics(cx).into_any_element(),
                         SettingsTab::Backups => self.render_settings_backups(cx).into_any_element(),
@@ -360,7 +398,7 @@ impl ModControlerApp {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme.colors.border)
-                        .bg(theme.colors.secondary.opacity(0.35))
+                        .bg(self.palette.bg_card)
                         .flex()
                         .flex_col()
                         .gap_3()
@@ -481,7 +519,7 @@ impl ModControlerApp {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme.colors.border)
-                        .bg(theme.colors.secondary.opacity(0.35))
+                        .bg(self.palette.bg_card)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -545,6 +583,9 @@ impl ModControlerApp {
                                 ),
                         ),
                 )
+                .when(game.supports_reshade, |d| {
+                    d.child(self.render_reshade_settings_section(cx))
+                })
             })
             .when_some(proton_prefix, |this, prefix| {
                 let drive_c_open = prefix.drive_c_path.clone();
@@ -612,7 +653,7 @@ impl ModControlerApp {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme.colors.border)
-                        .bg(theme.colors.secondary.opacity(0.35))
+                        .bg(self.palette.bg_card)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -665,7 +706,7 @@ impl ModControlerApp {
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(theme.colors.border)
-                    .bg(theme.colors.secondary.opacity(0.35))
+                    .bg(self.palette.bg_card)
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -844,7 +885,7 @@ impl ModControlerApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_semibold().child("Chequeos automáticos del perfil"))
+                    .child(div().text_base().font_semibold().child("Chequeos automáticos del perfil"))
                     .child(
                         div()
                             .flex()
@@ -911,7 +952,7 @@ impl ModControlerApp {
                         } else {
                             self.palette.warning.opacity(0.55)
                         })
-                        .bg(theme.colors.secondary.opacity(0.35))
+                        .bg(self.palette.bg_card)
                         .child(
                             div()
                                 .flex()
@@ -1027,7 +1068,7 @@ impl ModControlerApp {
                             .rounded(px(6.0))
                             .border_1()
                             .border_color(theme.colors.border)
-                            .bg(theme.colors.secondary.opacity(0.3))
+                            .bg(self.palette.bg_card)
                             .child(div().text_sm().child(format!("{} ({} bytes)", b.name, b.size_bytes)))
                             .child(
                                 Button::new(SharedString::from(format!("restore-cat-{i}")))
@@ -1071,7 +1112,7 @@ impl ModControlerApp {
                             .rounded(px(6.0))
                             .border_1()
                             .border_color(theme.colors.border)
-                            .bg(theme.colors.secondary.opacity(0.3))
+                            .bg(self.palette.bg_card)
                             .child(div().text_sm().child(format!("{} ({} bytes)", b.name, b.size_bytes)))
                             .child(
                                 Button::new(SharedString::from(format!("restore-prof-{i}")))
@@ -1130,14 +1171,292 @@ impl ModControlerApp {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(theme.colors.border)
-                    .bg(theme.colors.secondary.opacity(0.25))
+                    .bg(self.palette.bg_card)
                     .child(div().text_sm().child(e.message))
                     .child(
                         div()
-                            .text_sm()
+                            .text_xs()
                             .text_color(theme.colors.muted_foreground)
-                            .child(format!("#{}", e.timestamp)),
+                            .child(format_unix_timestamp(e.timestamp)),
                     )
             }))
+    }
+
+    fn render_settings_nexus(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let account = self.nexus_account.clone();
+        let active_game = self.active_game().cloned();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .p_4()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(self.palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::UserCheck)
+                                            .size_5()
+                                            .text_color(self.palette.accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .child("Cuenta oficial de Nexus Mods"),
+                                    ),
+                            )
+                            .when_some(account.clone(), |d, acc| {
+                                let tier = if acc.is_premium { "Premium" } else { "Free" };
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(if acc.is_premium {
+                                            self.palette.emerald.opacity(0.18)
+                                        } else {
+                                            theme.colors.secondary
+                                        })
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(if acc.is_premium {
+                                            self.palette.emerald
+                                        } else {
+                                            theme.colors.foreground
+                                        })
+                                        .child(format!("@{} · {}", acc.name, tier)),
+                                )
+                            }),
+                    )
+                    .when_some(account.clone(), |d, acc| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .p_3()
+                                .rounded(px(6.0))
+                                .bg(theme.colors.background)
+                                .border_1()
+                                .border_color(theme.colors.border)
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(if acc.is_premium {
+                                            "Sesión activa con descarga directa CDN en 1 clic desde ModControlerPro."
+                                        } else {
+                                            "Sesión activa (cuenta Free): las descargas se inician vía enlace oficial nxm:// y se importan con portada al volver a la app."
+                                        }),
+                                )
+                                .child(
+                                    Button::new("nexus-logout-btn")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::LogOut)
+                                        .label("Cerrar sesión")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.nexus_disconnect(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .p_3()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(self.palette.accent.opacity(0.4))
+                                    .bg(self.palette.accent.opacity(0.08))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.colors.foreground)
+                                            .child("¿Cuál clave debes copiar? → Personal API Key (al final de la página)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("1. Pulsa «Abrir API Keys en Nexus» e inicia sesión en nexusmods.com."),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("2. Baja hasta el final de la página hasta la sección «Personal API Key» y pulsa «Request an API Key» (NO copies claves de otras apps como Vortex, MO2 o Wabbajack)."),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("3. Pega esa clave aquí abajo y pulsa «Conectar y validar». Se guarda solo en tu equipo (llavero del sistema o archivo 0600)."),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.foreground)
+                                            .child("• Explorar y portadas: sin cuenta  • Cuenta Free: descargas vía nxm://  • Cuenta Premium: 1 clic directo."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(260.0))
+                                            .child(gpui_kit::component::input::Input::new(
+                                                &self.nexus_api_key_input,
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("nexus-get-apikey-btn")
+                                            .small()
+                                            .outline()
+                                            .icon(IconName::ExternalLink)
+                                            .label("Abrir API Keys en Nexus")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Err(e) = mcp_core::engine::platform::open_url(
+                                                    "https://www.nexusmods.com/users/myaccount?tab=api",
+                                                ) {
+                                                    this.notify_user(
+                                                        "error",
+                                                        e.to_string(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("nexus-connect-btn")
+                                            .small()
+                                            .primary()
+                                            .icon(IconName::LogIn)
+                                            .label("Conectar y validar")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.nexus_connect_api_key(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .p_4()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(self.palette.bg_card)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .child("Protocolo nxm:// (Mod Manager Download)"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child("Asocia enlaces nxm:// del navegador directamente con ModControlerPro para descargar e instalar mods con portada automática."),
+                            ),
+                    )
+                    .child(
+                        Button::new("nexus-register-nxm-btn")
+                            .small()
+                            .secondary()
+                            .icon(IconName::Link)
+                            .label("Registrar manejador nxm://")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.register_nxm_handler(window, cx);
+                            })),
+                    ),
+            )
+            .when_some(active_game, |this, game| {
+                this.child(
+                    div()
+                        .p_4()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .bg(self.palette.bg_card)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .child(format!("Enriquecer biblioteca — {}", game.name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child("Descarga automáticamente portadas oficiales y metadatos desde Nexus Mods para mods ya importados sin imagen."),
+                                ),
+                        )
+                        .child(
+                            Button::new("nexus-enrich-btn")
+                                .small()
+                                .outline()
+                                .icon(IconName::Sparkles)
+                                .label("Enriquecer portadas")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.nexus_enrich_active_library(window, cx);
+                                })),
+                        ),
+                )
+            })
     }
 }

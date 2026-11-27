@@ -113,6 +113,12 @@ pub struct NxmLink {
     pub matched_game_id: Option<String>,
     pub mod_id: u64,
     pub file_id: Option<u64>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub expires: Option<u64>,
+    #[serde(default)]
+    pub user_id: Option<u64>,
     pub nexus_mod_url: String,
 }
 
@@ -120,6 +126,7 @@ pub fn nexus_game_slug(game_id: &str) -> Option<&'static str> {
     match game_id {
         "nier_automata" => Some("nierautomata"),
         "nier_replicant" => Some("nierreplicant"),
+        "stellar_blade" => Some("stellarblade"),
         "alice_madness_returns" => Some("alicemadnessreturns"),
         "silksong" => Some("hollowknightsilksong"),
         "hollow_knight" => Some("hollowknight"),
@@ -129,6 +136,46 @@ pub fn nexus_game_slug(game_id: &str) -> Option<&'static str> {
         "witcher_3" => Some("witcher3"),
         _ => None,
     }
+}
+
+pub fn nexus_mods_url_for_profile(
+    profile: Option<&super::profiles::GameProfile>,
+    search_query: Option<&str>,
+) -> String {
+    let query = search_query.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(prof) = profile {
+        if let Some(domain) = prof
+            .nexus_domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(q) = query {
+                return format!(
+                    "https://www.nexusmods.com/{domain}/mods?keyword={}",
+                    percent_encode_query(q)
+                );
+            }
+            return format!("https://www.nexusmods.com/{domain}");
+        }
+        return nexus_mods_url(Some(&prof.id), Some(&prof.name), search_query);
+    }
+    nexus_mods_url(None, None, search_query)
+}
+
+pub fn match_nxm_game_profile<'a>(
+    domain: &str,
+    profiles: &'a [super::profiles::GameProfile],
+) -> Option<&'a super::profiles::GameProfile> {
+    let domain_low = domain.trim().to_ascii_lowercase();
+    if let Some(found) = profiles.iter().find(|p| {
+        p.nexus_domain
+            .as_deref()
+            .is_some_and(|d| d.eq_ignore_ascii_case(&domain_low))
+    }) {
+        return Some(found);
+    }
+    match_nxm_game_id(&domain_low).and_then(|id| profiles.iter().find(|p| p.id == id))
 }
 
 fn percent_encode_query(input: &str) -> String {
@@ -183,6 +230,7 @@ pub fn match_nxm_game_id(domain: &str) -> Option<&'static str> {
     match domain.to_ascii_lowercase().as_str() {
         "nierautomata" => Some("nier_automata"),
         "nierreplicant" => Some("nier_replicant"),
+        "stellarblade" => Some("stellar_blade"),
         "blackmythwukong" => Some("black_myth_wukong"),
         "eldenring" => Some("elden_ring"),
         "hollowknight" => Some("hollow_knight"),
@@ -199,7 +247,9 @@ pub fn parse_nxm_url(raw_url: &str) -> Option<NxmLink> {
     let without_scheme = trimmed
         .strip_prefix("nxm://")
         .or_else(|| trimmed.strip_prefix("NXM://"))?;
-    let without_query = without_scheme.split('?').next().unwrap_or("");
+    let mut parts = without_scheme.splitn(2, '?');
+    let without_query = parts.next().unwrap_or("");
+    let query_part = parts.next().unwrap_or("");
     let segments: Vec<&str> = without_query
         .split('/')
         .filter(|s| !s.is_empty())
@@ -208,6 +258,14 @@ pub fn parse_nxm_url(raw_url: &str) -> Option<NxmLink> {
         return None;
     }
     let game_domain = segments[0].to_ascii_lowercase();
+    if game_domain.is_empty()
+        || game_domain.len() > 64
+        || !game_domain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
     if !segments[1].eq_ignore_ascii_case("mods") {
         return None;
     }
@@ -217,6 +275,25 @@ pub fn parse_nxm_url(raw_url: &str) -> Option<NxmLink> {
     } else {
         None
     };
+
+    let mut key = None;
+    let mut expires = None;
+    let mut user_id = None;
+    if !query_part.is_empty() {
+        for (k, v) in url::form_urlencoded::parse(query_part.as_bytes()) {
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match k.as_ref() {
+                "key" => key = Some(val.to_string()),
+                "expires" => expires = val.parse::<u64>().ok(),
+                "user_id" => user_id = val.parse::<u64>().ok(),
+                _ => {}
+            }
+        }
+    }
+
     let nexus_mod_url = format!("https://www.nexusmods.com/{game_domain}/mods/{mod_id}?tab=files");
     Some(NxmLink {
         raw_url: trimmed.to_string(),
@@ -224,6 +301,9 @@ pub fn parse_nxm_url(raw_url: &str) -> Option<NxmLink> {
         game_domain,
         mod_id,
         file_id,
+        key,
+        expires,
+        user_id,
         nexus_mod_url,
     })
 }
@@ -255,6 +335,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_nxm_game_domains() {
+        for bad in [
+            "nxm://nier@evil.com/mods/1",
+            "nxm://nier#frag/mods/1",
+            "nxm://nier..auto/mods/1",
+            "nxm://nier auto/mods/1",
+            &format!("nxm://{}/mods/1", "a".repeat(65)),
+        ] {
+            assert_eq!(parse_nxm_url(bad), None, "expected rejection for {bad}");
+        }
+        assert!(parse_nxm_url("nxm://witcher_3-next/mods/10").is_some());
+    }
+
+    #[test]
     fn builds_nexus_mods_urls_for_known_and_custom_games() {
         assert_eq!(
             nexus_mods_url(Some("nier_automata"), Some("NieR: Automata"), None),
@@ -279,6 +373,51 @@ mod tests {
         assert_eq!(
             nexus_mods_url(None, None, None),
             "https://www.nexusmods.com"
+        );
+    }
+
+    #[test]
+    fn parses_stellar_blade_nxm_query_params_and_profile_domain() {
+        let parsed = parse_nxm_url(
+            "nxm://stellarblade/mods/1496/files/13020?key=xyz123&expires=1771099999&user_id=77",
+        )
+        .unwrap();
+        assert_eq!(parsed.game_domain, "stellarblade");
+        assert_eq!(parsed.matched_game_id.as_deref(), Some("stellar_blade"));
+        assert_eq!(parsed.mod_id, 1496);
+        assert_eq!(parsed.file_id, Some(13020));
+        assert_eq!(parsed.key.as_deref(), Some("xyz123"));
+        assert_eq!(parsed.expires, Some(1771099999));
+        assert_eq!(parsed.user_id, Some(77));
+
+        let custom_profile = crate::engine::profiles::GameProfile {
+            id: "custom_expedition".to_string(),
+            name: "Expedition 33".to_string(),
+            nexus_domain: Some("clairobscurexpedition33".to_string()),
+            engine: crate::engine::profiles::GameEngineKind::Unreal,
+            icon: "Gamepad2".to_string(),
+            banner_color: "#7aa2f7".to_string(),
+            banner_image: None,
+            steam_app_id: None,
+            process_names: vec![],
+            game_path: String::new(),
+            direct_executable: None,
+            vortex_downloads: None,
+            library_path: String::new(),
+            categories: vec![],
+            safe_reset_targets: vec![],
+            supports_reshade: false,
+            supports_vortex_bridge: false,
+            is_installed: false,
+        };
+        assert_eq!(
+            nexus_mods_url_for_profile(Some(&custom_profile), Some("Maelle")),
+            "https://www.nexusmods.com/clairobscurexpedition33/mods?keyword=Maelle"
+        );
+        let profiles = [custom_profile];
+        assert_eq!(
+            match_nxm_game_profile("clairobscurexpedition33", &profiles).map(|p| p.id.as_str()),
+            Some("custom_expedition")
         );
     }
 }

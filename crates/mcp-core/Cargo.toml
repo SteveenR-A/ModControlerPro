@@ -22,6 +22,9 @@ rfd = "0.17.2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 base64 = "0.22.1"
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
+toml = "0.8"
+url = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56.0"

@@ -178,6 +178,10 @@ pub fn store(
     };
     super::storage::atomic_write(&target, &bytes)?;
     item.preview_image = Some(target.to_string_lossy().into_owned());
+    let target_str = target.to_string_lossy().into_owned();
+    if !item.preview_images.contains(&target_str) {
+        item.preview_images.insert(0, target_str);
+    }
     item.preview_hidden = false;
     item.preview_revision = item.preview_revision.saturating_add(1);
     let updated = item.clone();
@@ -189,6 +193,116 @@ pub fn store(
         }
         return Err(error.into());
     }
+    Ok(updated)
+}
+
+pub fn add_gallery_image(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<super::catalog::ModItem, AppError> {
+    let bytes = normalize(bytes)?;
+    let library = profile.get_library_dir();
+    let catalog_path = library.join("catalog.json");
+    let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
+    let item = catalog
+        .get_mod_mut(category, name)
+        .ok_or_else(|| AppError::NotFound(format!("Mod {name} no encontrado")))?;
+    let relative = Path::new(&item.path).strip_prefix(&library).map_err(|_| {
+        AppError::OperationDenied("La captura debe guardarse en la biblioteca del juego".into())
+    })?;
+    let directory = super::storage::checked_join(&library, &relative.to_string_lossy())?;
+    std::fs::create_dir_all(&directory)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let target = super::storage::checked_join(&directory, &format!("gallery_{stamp}.png"))?;
+    super::storage::atomic_write(&target, &bytes)?;
+    let target_str = target.to_string_lossy().into_owned();
+    if !item.preview_images.contains(&target_str) {
+        item.preview_images.push(target_str.clone());
+    }
+    if item.preview_image.is_none() || item.preview_hidden {
+        item.preview_image = Some(target_str);
+        item.preview_hidden = false;
+    }
+    item.preview_revision = item.preview_revision.saturating_add(1);
+    let updated = item.clone();
+    catalog.save(&catalog_path)?;
+    Ok(updated)
+}
+
+pub fn set_active_preview(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    image_path: &str,
+) -> Result<super::catalog::ModItem, AppError> {
+    let library = profile.get_library_dir();
+    let catalog_path = library.join("catalog.json");
+    let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
+    let item = catalog
+        .get_mod_mut(category, name)
+        .ok_or_else(|| AppError::NotFound(format!("Mod {name} no encontrado")))?;
+    let mod_dir = Path::new(&item.path);
+    let candidate = Path::new(image_path);
+    if !candidate.is_file() || !candidate.starts_with(mod_dir) {
+        return Err(AppError::OperationDenied(
+            "La imagen seleccionada no pertenece a este mod".into(),
+        ));
+    }
+    let candidate_str = candidate.to_string_lossy().into_owned();
+    if !item.preview_images.contains(&candidate_str) {
+        item.preview_images.push(candidate_str.clone());
+    }
+    item.preview_image = Some(candidate_str);
+    item.preview_hidden = false;
+    item.preview_revision = item.preview_revision.saturating_add(1);
+    let updated = item.clone();
+    catalog.save(&catalog_path)?;
+    Ok(updated)
+}
+
+pub fn store_component_preview(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    component_id: &str,
+    bytes: &[u8],
+) -> Result<super::catalog::ModItem, AppError> {
+    let bytes = normalize(bytes)?;
+    let library = profile.get_library_dir();
+    let catalog_path = library.join("catalog.json");
+    let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
+    let item = catalog
+        .get_mod_mut(category, name)
+        .ok_or_else(|| AppError::NotFound(format!("Mod {name} no encontrado")))?;
+    let relative = Path::new(&item.path).strip_prefix(&library).map_err(|_| {
+        AppError::OperationDenied("La portada debe guardarse en la biblioteca del juego".into())
+    })?;
+    let directory = super::storage::checked_join(&library, &relative.to_string_lossy())?;
+    std::fs::create_dir_all(&directory)?;
+    let safe_comp: String = component_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let target = super::storage::checked_join(&directory, &format!("preview_{safe_comp}.png"))?;
+    super::storage::atomic_write(&target, &bytes)?;
+    let target_str = target.to_string_lossy().into_owned();
+    let comp = item
+        .components
+        .iter_mut()
+        .find(|c| c.id == component_id)
+        .ok_or_else(|| AppError::NotFound(format!("Paquete '{component_id}' no encontrado")))?;
+    comp.preview_image = Some(target_str.clone());
+    if !item.preview_images.contains(&target_str) {
+        item.preview_images.push(target_str);
+    }
+    item.preview_revision = item.preview_revision.saturating_add(1);
+    let updated = item.clone();
+    catalog.save(&catalog_path)?;
     Ok(updated)
 }
 
@@ -335,6 +449,12 @@ fn try_download_image_curl(url: &str, dir: &Path) -> Option<Vec<u8>> {
             "--silent",
             "--show-error",
             "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "3",
             "--max-time",
             "8",
             "--max-filesize",
@@ -342,6 +462,7 @@ fn try_download_image_curl(url: &str, dir: &Path) -> Option<Vec<u8>> {
             "--output",
         ])
         .arg(&tmp_file)
+        .arg("--")
         .arg(url)
         .status()
         .ok()?;

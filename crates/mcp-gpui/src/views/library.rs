@@ -99,15 +99,6 @@ impl ModControlerApp {
         .cloned()
         .collect();
 
-        // Trigger async image decoding for visible mods with preview_image
-        for item in &filtered {
-            if !item.preview_hidden {
-                if let Some(ref preview_path) = item.preview_image {
-                    self.ensure_image_loaded(preview_path, item.preview_revision, cx);
-                }
-            }
-        }
-
         let orphaned_count = all_mods.iter().filter(|m| m.is_orphaned).count();
         let untracked_count = self.untracked_groups.len();
         let selected_count = self.selected_mod_keys.len();
@@ -181,7 +172,12 @@ impl ModControlerApp {
                                 .absolute()
                                 .inset_0()
                                 .child(img(header_img).size_full().object_fit(ObjectFit::Cover))
-                                .child(div().absolute().inset_0().bg(rgba(0x0b0d12b8))),
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(self.palette.bg_secondary.opacity(0.76)),
+                                ),
                         )
                     })
                     .child(
@@ -464,6 +460,20 @@ impl ModControlerApp {
                                                                     .on_click(move |_, window, cx| {
                                                                         e.update(cx, |app, cx| {
                                                                             app.manual_refresh_active_game(
+                                                                                window, cx,
+                                                                            );
+                                                                        });
+                                                                    }),
+                                                            );
+                                                        }
+                                                        {
+                                                            let e = options_entity.clone();
+                                                            menu = menu.item(
+                                                                PopupMenuItem::new("Buscar actualizaciones (Nexus)")
+                                                                    .icon(Icon::new(IconName::Compass))
+                                                                    .on_click(move |_, window, cx| {
+                                                                        e.update(cx, |app, cx| {
+                                                                            app.nexus_check_updates(
                                                                                 window, cx,
                                                                             );
                                                                         });
@@ -990,11 +1000,15 @@ impl ModControlerApp {
     ) -> impl IntoElement {
         let viewport_w = f32::from(window.viewport_size().width);
         let sidebar_w = if self.sidebar_collapsed {
-            58.0
+            64.0
         } else {
-            248.0 * self.ui_scale
+            (248.0 * self.ui_scale).min(300.0)
         };
-        let inspector_w = if self.inspected_mod.is_some() { 360.0 } else { 0.0 };
+        let inspector_w = if self.inspected_mod.is_some() {
+            (360.0 * self.ui_scale).min(460.0)
+        } else {
+            0.0
+        };
         let avail_w = (viewport_w - sidebar_w - inspector_w - 32.0).max(240.0);
         let min_card_w = 220.0 * self.ui_scale;
         let gap_px = 16.0_f32;
@@ -1006,39 +1020,75 @@ impl ModControlerApp {
 
         let card_w = (avail_w - gap_px * (cols.saturating_sub(1) as f32)) / (cols as f32);
         let cover_h = (card_w * 9.0 / 16.0).clamp(112.0, 220.0);
+        let card_h = cover_h + (124.0 * self.ui_scale).round();
 
         let rows: Vec<Vec<ModItem>> = mods.chunks(cols).map(|c| c.to_vec()).collect();
-        let rendered_rows: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(row_idx, chunk)| {
-                let fillers = cols.saturating_sub(chunk.len());
-                div()
-                    .id(SharedString::from(format!("grid-row-{row_idx}")))
-                    .w_full()
-                    .flex()
-                    .gap(px(gap_px))
-                    .children(chunk.into_iter().map(|item| {
-                        let key = mod_key(&item.category, &item.name);
-                        let ex = exceptions_map.get(&key).map(|v| v.as_slice()).unwrap_or(&[]);
-                        self.render_mod_card(item, categories, ex, min_card_w, cover_h, cx)
-                            .into_any_element()
-                    }))
-                    .children((0..fillers).map(|_| div().flex_1().into_any_element()))
-                    .into_any_element()
-            })
-            .collect();
+        let row_count = rows.len();
+        let categories_owned = categories.to_vec();
+        let exceptions_owned = exceptions_map.clone();
 
         div()
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
-            .id("library-grid-scroll")
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap(px(gap_px))
-            .children(rendered_rows)
+            .relative()
+            .vertical_scrollbar(&self.grid_scroll_handle)
+            .child(
+                uniform_list(
+                    "library-grid-scroll",
+                    row_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                        let overscan_end = (range.end + 2).min(rows.len());
+                        for row in &rows[range.start..overscan_end] {
+                            for item in row {
+                                if !item.preview_hidden {
+                                    if let Some(ref preview_path) = item.preview_image {
+                                        this.ensure_image_loaded(
+                                            preview_path,
+                                            item.preview_revision,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        range
+                            .map(|row_idx| {
+                                let chunk = &rows[row_idx];
+                                let fillers = cols.saturating_sub(chunk.len());
+                                div()
+                                    .id(SharedString::from(format!("grid-row-{row_idx}")))
+                                    .w_full()
+                                    .pb(px(gap_px))
+                                    .flex()
+                                    .gap(px(gap_px))
+                                    .children(chunk.iter().cloned().map(|item| {
+                                        let key = mod_key(&item.category, &item.name);
+                                        let ex = exceptions_owned
+                                            .get(&key)
+                                            .map(|v| v.as_slice())
+                                            .unwrap_or(&[]);
+                                        this.render_mod_card(
+                                            item,
+                                            &categories_owned,
+                                            ex,
+                                            min_card_w,
+                                            cover_h,
+                                            card_h,
+                                            cx,
+                                        )
+                                        .into_any_element()
+                                    }))
+                                    .children((0..fillers).map(|_| div().flex_1().into_any_element()))
+                                    .into_any_element()
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.grid_scroll_handle)
+                .size_full()
+                .p_4(),
+            )
     }
 
     fn render_mod_card(
@@ -1048,6 +1098,7 @@ impl ModControlerApp {
         exceptions: &[ModExceptionState],
         min_card_w: f32,
         cover_h: f32,
+        card_h: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -1211,7 +1262,7 @@ impl ModControlerApp {
                                         .px_2()
                                         .py_0p5()
                                         .rounded(px(6.0))
-                                        .bg(rgba(0x0b0d12cc))
+                                        .bg(self.palette.bg_secondary.opacity(0.92))
                                         .border_1()
                                         .border_color(theme.colors.border)
                                         .child(
@@ -1265,30 +1316,27 @@ impl ModControlerApp {
                 .into_any_element()
         };
 
-        let mut card = div()
+        div()
             .id(SharedString::from(format!("card-{key}")))
             .flex_1()
             .min_w(px(min_card_w))
+            .h(px(card_h))
             .flex()
             .flex_col()
-            .rounded(px(8.0))
+            .rounded(px(6.0))
             .overflow_hidden()
-            .bg(if is_active {
-                self.palette.bg_card
-            } else {
-                self.palette.bg_card
-            })
+            .bg(self.palette.bg_card)
             .border_1()
             .border_color(if is_focused || is_inspected {
                 self.palette.accent
             } else if is_active {
-                self.palette.emerald.opacity(0.7)
+                self.palette.emerald.opacity(0.65)
             } else if is_selected {
                 self.palette.accent.opacity(0.65)
             } else {
                 theme.colors.border
             })
-            .when(is_active, |d| d.border_l_4().border_color(self.palette.emerald))
+            .when(is_active, |d| d.border_l_2().border_color(self.palette.emerald))
             .hover(|s| s.bg(self.palette.bg_card_hover))
             .active(|s| s.opacity(0.92))
             .cursor_pointer()
@@ -1303,13 +1351,9 @@ impl ModControlerApp {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                 this.focused_mod_key = Some(key_focus.clone());
-                if ev.click_count() >= 2 {
-                    this.inspect_mod(cat_open.clone(), name_open.clone(), window, cx);
-                } else {
-                    this.inspect_mod(cat_open.clone(), name_open.clone(), window, cx);
-                }
+                this.inspect_mod(cat_open.clone(), name_open.clone(), window, cx);
             }))
             .context_menu(move |mut menu, _, _| {
                 let entity_toggle = app_entity.clone();
@@ -1362,6 +1406,17 @@ impl ModControlerApp {
                     },
                 ));
 
+                let entity_copy = app_entity.clone();
+                let copy_name = cm_name.clone();
+                menu = menu.item(PopupMenuItem::new("Copiar nombre del mod").on_click(
+                    move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
+                        entity_copy.update(cx, |app, cx| {
+                            app.notify_user("success", format!("Nombre copiado: {copy_name}"), window, cx);
+                        });
+                    },
+                ));
+
                 menu = menu.separator();
                 let entity_del = app_entity.clone();
                 let dc = cm_cat.clone();
@@ -1378,7 +1433,9 @@ impl ModControlerApp {
                     .relative()
                     .w_full()
                     .h(px(cover_h))
+                    .flex_shrink_0()
                     .overflow_hidden()
+                    .bg(self.palette.bg_secondary)
                     .border_b_1()
                     .border_color(theme.colors.border)
                     .child(cover_element)
@@ -1420,10 +1477,16 @@ impl ModControlerApp {
                                 .items_end()
                                 .gap_1()
                                 .children(exceptions.iter().map(|ex| {
-                                    let bg = match ex {
-                                        ModExceptionState::Incomplete => self.palette.danger,
-                                        ModExceptionState::Conflict => self.palette.warning,
-                                        ModExceptionState::ExternallyModified => self.palette.accent,
+                                    let (bg, fg): (Hsla, Hsla) = match ex {
+                                        ModExceptionState::Incomplete => {
+                                            (self.palette.danger, rgb(0xffffff).into())
+                                        }
+                                        ModExceptionState::Conflict => {
+                                            (self.palette.warning, rgb(0x0f1015).into())
+                                        }
+                                        ModExceptionState::ExternallyModified => {
+                                            (self.palette.accent, self.palette.accent_fg)
+                                        }
                                     };
                                     div()
                                         .px_1p5()
@@ -1432,7 +1495,7 @@ impl ModControlerApp {
                                         .bg(bg)
                                         .text_xs()
                                         .font_semibold()
-                                        .text_color(rgb(0x0f1015))
+                                        .text_color(fg)
                                         .child(ex.label())
                                 })),
                         )
@@ -1441,9 +1504,14 @@ impl ModControlerApp {
             // Card Footer
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(self.palette.bg_card)
                     .p_3()
                     .flex()
                     .flex_col()
+                    .justify_between()
                     .gap_2()
                     .child(
                         div()
@@ -1462,22 +1530,73 @@ impl ModControlerApp {
                                     .line_clamp(2)
                                     .child(display_title),
                             )
-                            .when_some(tech_tag, |d, tag| {
-                                d.child(
-                                    div()
-                                        .self_start()
-                                        .px_1p5()
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(self.palette.bg_secondary)
-                                        .border_1()
-                                        .border_color(theme.colors.border)
-                                        .font_family(mono_font.clone())
-                                        .text_xs()
-                                        .text_color(theme.colors.muted_foreground)
-                                        .child(tag),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .when_some(tech_tag, |d, tag| {
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(self.palette.bg_secondary)
+                                                .border_1()
+                                                .border_color(theme.colors.border)
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .text_color(theme.colors.muted_foreground)
+                                                .child(tag),
+                                        )
+                                    })
+                                    .child({
+                                        let has_update = item
+                                            .nexus_latest_version
+                                            .as_deref()
+                                            .is_some_and(|rv| {
+                                                mcp_core::engine::nexus::is_version_newer(
+                                                    item.nexus_version.as_deref(),
+                                                    rv,
+                                                )
+                                            });
+                                        let (lbl, bg, fg): (&'static str, Hsla, Hsla) = if has_update {
+                                            ("Actualización", self.palette.warning, rgb(0x0f1015).into())
+                                        } else if item.nexus_mod_id.is_some() {
+                                            ("Actualizado", self.palette.emerald.opacity(0.22), self.palette.emerald)
+                                        } else if item.is_adopted {
+                                            ("Adoptado", self.palette.bg_secondary, theme.colors.muted_foreground)
+                                        } else {
+                                            ("Local", self.palette.bg_secondary, theme.colors.muted_foreground)
+                                        };
+                                        div()
+                                            .px_1p5()
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(bg)
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child(lbl)
+                                    })
+                                    .when(item.components.len() >= 2, |d| {
+                                        let active_pkgs = item.components.iter().filter(|c| c.is_active).count();
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(self.palette.bg_secondary)
+                                                .border_1()
+                                                .border_color(theme.colors.border)
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .text_color(theme.colors.muted_foreground)
+                                                .child(format!("{active_pkgs}/{} paq.", item.components.len())),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -1501,8 +1620,10 @@ impl ModControlerApp {
                                             .min_w_0()
                                             .px_1p5()
                                             .py(px(2.0))
-                                            .rounded(px(999.0))
-                                            .bg(cat_color.opacity(0.12))
+                                            .rounded(px(4.0))
+                                            .bg(theme.colors.secondary)
+                                            .border_1()
+                                            .border_color(theme.colors.border)
                                             .tooltip(move |window, cx| {
                                                 Tooltip::new(cat_tip.clone()).build(window, cx)
                                             })
@@ -1561,11 +1682,7 @@ impl ModControlerApp {
                                     ),
                             ),
                     ),
-            );
-        if is_active {
-            card = card.bg(self.palette.bg_card);
-        }
-        card
+            )
     }
 
     fn render_dense_list(
@@ -1576,18 +1693,17 @@ impl ModControlerApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mono_font = theme.mono_font_family.clone();
-        let selected_count = self.selected_mod_keys.len();
-        let app_entity = cx.entity().clone();
+        let mods_owned = mods.to_vec();
+        let categories_owned = categories.to_vec();
+        let exceptions_owned = exceptions_map.clone();
+        let row_h = (42.0 * self.ui_scale).round();
 
         div()
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
-            .id("library-list-scroll")
-            .p_4()
             .flex()
             .flex_col()
+            .p_4()
             .gap_1()
             .child(
                 div()
@@ -1607,253 +1723,419 @@ impl ModControlerApp {
                     .child(div().w(px(130.0)).child("Estado"))
                     .child(div().w(px(64.0)).child("Activo")),
             )
-            .children(mods.iter().cloned().map(|item| {
-                let key = mod_key(&item.category, &item.name);
-                let is_selected = self.selected_mod_keys.contains(&key);
-                let is_active = self.is_mod_active(&item);
-                let is_hovered = self.hovered_mod_key.as_deref() == Some(key.as_str());
-                let is_focused = self.focused_mod_key.as_deref() == Some(key.as_str());
-                let is_inspected = self
-                    .inspected_mod
-                    .as_ref()
-                    .is_some_and(|(c, n)| c == &item.category && n == &item.name);
-                let show_chk =
-                    should_show_card_checkbox(is_hovered || is_focused, is_selected, selected_count);
-                let exceptions = exceptions_map.get(&key).map(|v| v.as_slice()).unwrap_or(&[]);
-                let cat_color = category_color(&item.category, categories, &self.palette);
-                let (display_title, tech_tag) = split_mod_title_and_tech_tag(&item.name);
-                let cat_label = categories
-                    .iter()
-                    .find(|c| c.id == item.category)
-                    .map(|c| c.label.clone())
-                    .unwrap_or_else(|| item.category.clone());
-
-                let cat_open = item.category.clone();
-                let name_open = item.name.clone();
-                let cat_toggle = item.category.clone();
-                let name_toggle = item.name.clone();
-                let key_chk = key.clone();
-                let key_hover = key.clone();
-                let key_focus = key.clone();
-
-                let entity_cm = app_entity.clone();
-                let cm_cat = item.category.clone();
-                let cm_name = item.name.clone();
-                let cm_path = item.path.clone();
-                let cm_nexus_title = display_title.clone();
-
-                let (status_label, status_color) = if let Some(first_ex) = exceptions.first() {
-                    let col = match first_ex {
-                        ModExceptionState::Incomplete => self.palette.danger,
-                        ModExceptionState::Conflict => self.palette.warning,
-                        ModExceptionState::ExternallyModified => self.palette.accent,
-                    };
-                    (first_ex.label(), col)
-                } else if is_active {
-                    ("Desplegado", self.palette.emerald)
-                } else {
-                    ("Inactivo", theme.colors.muted_foreground)
-                };
-
+            .child(
                 div()
-                    .id(SharedString::from(format!("row-{key}")))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .bg(if is_inspected || is_focused {
-                        theme.colors.list_active
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .border_1()
-                    .border_color(if is_focused || is_inspected {
-                        self.palette.accent.opacity(0.65)
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .when(is_active, |d| d.border_l_3().border_color(self.palette.emerald))
-                    .hover(|s| s.bg(theme.colors.list_hover))
-                    .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        if *hovered {
-                            if this.hovered_mod_key.as_deref() != Some(key_hover.as_str()) {
-                                this.hovered_mod_key = Some(key_hover.clone());
-                                cx.notify();
-                            }
-                        } else if this.hovered_mod_key.as_deref() == Some(key_hover.as_str()) {
-                            this.hovered_mod_key = None;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focused_mod_key = Some(key_focus.clone());
-                        this.inspect_mod(cat_open.clone(), name_open.clone(), window, cx);
-                    }))
-                    .context_menu(move |mut menu, _, _| {
-                        let e1 = entity_cm.clone();
-                        let c1 = cm_cat.clone();
-                        let n1 = cm_name.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(if is_active { "Desactivar" } else { "Activar" })
-                                .on_click(move |_, window, cx| {
-                                    e1.update(cx, |app, cx| {
-                                        app.toggle_mod_active(
-                                            c1.clone(),
-                                            n1.clone(),
-                                            is_active,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        );
-                        let e2 = entity_cm.clone();
-                        let c2 = cm_cat.clone();
-                        let n2 = cm_name.clone();
-                        menu = menu.item(PopupMenuItem::new("Inspeccionar").on_click(
-                            move |_, window, cx| {
-                                e2.update(cx, |app, cx| {
-                                    app.inspect_mod(c2.clone(), n2.clone(), window, cx);
-                                });
-                            },
-                        ));
-                        let folder = cm_path.clone();
-                        menu = menu.item(PopupMenuItem::new("Abrir carpeta").on_click(
-                            move |_, _, _| {
-                                let _ = mcp_core::engine::platform::open_folder(
-                                    std::path::Path::new(&folder),
-                                );
-                            },
-                        ));
-                        let e_nx = entity_cm.clone();
-                        let nx_title = cm_nexus_title.clone();
-                        menu = menu.item(PopupMenuItem::new("Buscar en Nexus Mods").on_click(
-                            move |_, window, cx| {
-                                e_nx.update(cx, |app, cx| {
-                                    app.open_nexus_mods(Some(nx_title.clone()), window, cx);
-                                });
-                            },
-                        ));
-                        menu = menu.separator();
-                        let e3 = entity_cm.clone();
-                        let c3 = cm_cat.clone();
-                        let n3 = cm_name.clone();
-                        menu.item(PopupMenuItem::new("Eliminar").on_click(move |_, _, cx| {
-                            e3.update(cx, |app, cx| {
-                                app.request_delete_mods(vec![(c3.clone(), n3.clone())], cx);
-                            });
-                        }))
-                    })
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .vertical_scrollbar(&self.list_scroll_handle)
                     .child(
-                        div()
-                            .id(SharedString::from(format!("rchk-wrap-{key}")))
-                            .w(px(28.0))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .when(show_chk, |d| {
-                                d.child(
-                                    Checkbox::new(SharedString::from(format!("rchk-{key}")))
-                                        .checked(is_selected)
-                                        .on_click(cx.listener(move |this, checked, _, cx| {
-                                            if *checked {
-                                                this.selected_mod_keys.insert(key_chk.clone());
+                        uniform_list(
+                            "library-list-scroll",
+                            mods_owned.len(),
+                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                let theme = cx.theme().clone();
+                                let mono_font = theme.mono_font_family.clone();
+                                let selected_count = this.selected_mod_keys.len();
+                                let app_entity = cx.entity().clone();
+
+                                range
+                                    .map(|idx| {
+                                        let item = mods_owned[idx].clone();
+                                        let key = mod_key(&item.category, &item.name);
+                                        let is_selected = this.selected_mod_keys.contains(&key);
+                                        let is_active = this.is_mod_active(&item);
+                                        let is_hovered =
+                                            this.hovered_mod_key.as_deref() == Some(key.as_str());
+                                        let is_focused =
+                                            this.focused_mod_key.as_deref() == Some(key.as_str());
+                                        let is_inspected = this
+                                            .inspected_mod
+                                            .as_ref()
+                                            .is_some_and(|(c, n)| {
+                                                c == &item.category && n == &item.name
+                                            });
+                                        let show_chk = should_show_card_checkbox(
+                                            is_hovered || is_focused,
+                                            is_selected,
+                                            selected_count,
+                                        );
+                                        let exceptions = exceptions_owned
+                                            .get(&key)
+                                            .map(|v| v.as_slice())
+                                            .unwrap_or(&[]);
+                                        let cat_color = category_color(
+                                            &item.category,
+                                            &categories_owned,
+                                            &this.palette,
+                                        );
+                                        let (display_title, tech_tag) =
+                                            split_mod_title_and_tech_tag(&item.name);
+                                        let cat_label = categories_owned
+                                            .iter()
+                                            .find(|c| c.id == item.category)
+                                            .map(|c| c.label.clone())
+                                            .unwrap_or_else(|| item.category.clone());
+
+                                        let cat_open = item.category.clone();
+                                        let name_open = item.name.clone();
+                                        let cat_toggle = item.category.clone();
+                                        let name_toggle = item.name.clone();
+                                        let key_chk = key.clone();
+                                        let key_hover = key.clone();
+                                        let key_focus = key.clone();
+
+                                        let entity_cm = app_entity.clone();
+                                        let cm_cat = item.category.clone();
+                                        let cm_name = item.name.clone();
+                                        let cm_path = item.path.clone();
+                                        let cm_nexus_title = display_title.clone();
+
+                                        let (status_label, status_color) =
+                                            if let Some(first_ex) = exceptions.first() {
+                                                let col = match first_ex {
+                                                    ModExceptionState::Incomplete => {
+                                                        this.palette.danger
+                                                    }
+                                                    ModExceptionState::Conflict => {
+                                                        this.palette.warning
+                                                    }
+                                                    ModExceptionState::ExternallyModified => {
+                                                        this.palette.accent
+                                                    }
+                                                };
+                                                (first_ex.label(), col)
+                                            } else if is_active {
+                                                ("Desplegado", this.palette.emerald)
                                             } else {
-                                                this.selected_mod_keys.remove(&key_chk);
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
+                                                ("Inactivo", theme.colors.muted_foreground)
+                                            };
+
+                                        div()
+                                            .id(SharedString::from(format!("row-{key}")))
+                                            .cursor_pointer()
+                                            .h(px(row_h))
+                                            .px_3()
+                                            .rounded(px(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .bg(if is_inspected || is_focused {
+                                                theme.colors.list_active
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .border_1()
+                                            .border_color(if is_focused || is_inspected {
+                                                this.palette.accent.opacity(0.65)
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .when(is_active, |d| {
+                                                d.border_l_3().border_color(this.palette.emerald)
+                                            })
+                                            .hover(|s| s.bg(theme.colors.list_hover))
+                                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                                if *hovered {
+                                                    if this.hovered_mod_key.as_deref()
+                                                        != Some(key_hover.as_str())
+                                                    {
+                                                        this.hovered_mod_key =
+                                                            Some(key_hover.clone());
+                                                        cx.notify();
+                                                    }
+                                                } else if this.hovered_mod_key.as_deref()
+                                                    == Some(key_hover.as_str())
+                                                {
+                                                    this.hovered_mod_key = None;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .on_click(cx.listener(
+                                                move |this, _ev: &ClickEvent, window, cx| {
+                                                    this.focused_mod_key = Some(key_focus.clone());
+                                                    this.inspect_mod(
+                                                        cat_open.clone(),
+                                                        name_open.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .context_menu(move |mut menu, _, _| {
+                                                let e1 = entity_cm.clone();
+                                                let c1 = cm_cat.clone();
+                                                let n1 = cm_name.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(if is_active {
+                                                        "Desactivar"
+                                                    } else {
+                                                        "Activar"
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        e1.update(cx, |app, cx| {
+                                                            app.toggle_mod_active(
+                                                                c1.clone(),
+                                                                n1.clone(),
+                                                                is_active,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                );
+                                                let e2 = entity_cm.clone();
+                                                let c2 = cm_cat.clone();
+                                                let n2 = cm_name.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("Inspeccionar").on_click(
+                                                        move |_, window, cx| {
+                                                            e2.update(cx, |app, cx| {
+                                                                app.inspect_mod(
+                                                                    c2.clone(),
+                                                                    n2.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        },
+                                                    ),
+                                                );
+                                                let entity_copy = entity_cm.clone();
+                                                let copy_name = cm_name.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("Copiar nombre del mod").on_click(
+                                                        move |_, window, cx| {
+                                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                                copy_name.clone(),
+                                                            ));
+                                                            entity_copy.update(cx, |app, cx| {
+                                                                app.notify_user(
+                                                                    "success",
+                                                                    format!("Nombre copiado: {copy_name}"),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        },
+                                                    ),
+                                                );
+                                                let folder = cm_path.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("Abrir carpeta").on_click(
+                                                        move |_, _, _| {
+                                                            let _ =
+                                                                mcp_core::engine::platform::open_folder(
+                                                                    std::path::Path::new(&folder),
+                                                                );
+                                                        },
+                                                    ),
+                                                );
+                                                let e_nx = entity_cm.clone();
+                                                let nx_title = cm_nexus_title.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("Buscar en Nexus Mods")
+                                                        .on_click(move |_, window, cx| {
+                                                            e_nx.update(cx, |app, cx| {
+                                                                app.open_nexus_mods(
+                                                                    Some(nx_title.clone()),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                );
+                                                menu = menu.separator();
+                                                let e3 = entity_cm.clone();
+                                                let c3 = cm_cat.clone();
+                                                let n3 = cm_name.clone();
+                                                menu.item(PopupMenuItem::new("Eliminar").on_click(
+                                                    move |_, _, cx| {
+                                                        e3.update(cx, |app, cx| {
+                                                            app.request_delete_mods(
+                                                                vec![(c3.clone(), n3.clone())],
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "rchk-wrap-{key}"
+                                                    )))
+                                                    .w(px(28.0))
+                                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                                    .when(show_chk, |d| {
+                                                        d.child(
+                                                            Checkbox::new(SharedString::from(
+                                                                format!("rchk-{key}"),
+                                                            ))
+                                                            .checked(is_selected)
+                                                            .on_click(cx.listener(
+                                                                move |this, checked, _, cx| {
+                                                                    if *checked {
+                                                                        this.selected_mod_keys
+                                                                            .insert(key_chk.clone());
+                                                                    } else {
+                                                                        this.selected_mod_keys
+                                                                            .remove(&key_chk);
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .pr_2()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_medium()
+                                                            .truncate()
+                                                            .child(display_title),
+                                                    )
+                                                    .when_some(tech_tag, |d, tag| {
+                                                        d.child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(this.palette.bg_secondary)
+                                                                .font_family(mono_font.clone())
+                                                                .text_xs()
+                                                                .text_color(
+                                                                    theme.colors.muted_foreground,
+                                                                )
+                                                                .child(tag),
+                                                        )
+                                                    })
+                                                    .child({
+                                                        let has_update = item
+                                                            .nexus_latest_version
+                                                            .as_deref()
+                                                            .is_some_and(|rv| {
+                                                                mcp_core::engine::nexus::is_version_newer(
+                                                                    item.nexus_version.as_deref(),
+                                                                    rv,
+                                                                )
+                                                            });
+                                                        let (lbl, bg, fg): (&'static str, Hsla, Hsla) = if has_update {
+                                                            ("Actualización", this.palette.warning, rgb(0x0f1015).into())
+                                                        } else if item.nexus_mod_id.is_some() {
+                                                            ("Actualizado", this.palette.emerald.opacity(0.22), this.palette.emerald)
+                                                        } else if item.is_adopted {
+                                                            ("Adoptado", this.palette.bg_secondary, theme.colors.muted_foreground)
+                                                        } else {
+                                                            ("Local", this.palette.bg_secondary, theme.colors.muted_foreground)
+                                                        };
+                                                        div()
+                                                            .px_1p5()
+                                                            .py(px(1.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(bg)
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(fg)
+                                                            .child(lbl)
+                                                    })
+                                                    .when(item.components.len() >= 2, |d| {
+                                                        let active_pkgs = item.components.iter().filter(|c| c.is_active).count();
+                                                        d.child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(this.palette.bg_secondary)
+                                                                .font_family(mono_font.clone())
+                                                                .text_xs()
+                                                                .text_color(theme.colors.muted_foreground)
+                                                                .child(format!("{active_pkgs}/{} paq.", item.components.len())),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(130.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .w(px(6.0))
+                                                            .h(px(6.0))
+                                                            .flex_shrink_0()
+                                                            .rounded(px(999.0))
+                                                            .bg(cat_color),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(
+                                                                theme.colors.muted_foreground,
+                                                            )
+                                                            .truncate()
+                                                            .child(cat_label),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(84.0))
+                                                    .text_xs()
+                                                    .text_color(theme.colors.muted_foreground)
+                                                    .child(format_size(item.size_bytes)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(130.0))
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(status_color)
+                                                    .truncate()
+                                                    .child(status_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "rsw-wrap-{key}"
+                                                    )))
+                                                    .w(px(64.0))
+                                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                                    .child(
+                                                        Switch::new(SharedString::from(format!(
+                                                            "rsw-{key}"
+                                                        )))
+                                                        .checked(is_active)
+                                                        .disabled(item.is_orphaned)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.toggle_mod_active(
+                                                                    cat_toggle.clone(),
+                                                                    name_toggle.clone(),
+                                                                    is_active,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    })
+                                    .collect()
                             }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pr_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .truncate()
-                                    .child(display_title),
-                            )
-                            .when_some(tech_tag, |d, tag| {
-                                d.child(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(self.palette.bg_secondary)
-                                        .font_family(mono_font.clone())
-                                        .text_xs()
-                                        .text_color(theme.colors.muted_foreground)
-                                        .child(tag),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(130.0))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(999.0))
-                                    .bg(cat_color),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .truncate()
-                                    .child(cat_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(84.0))
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(format_size(item.size_bytes)),
-                    )
-                    .child(
-                        div()
-                            .w(px(130.0))
-                            .text_xs()
-                            .font_medium()
-                            .text_color(status_color)
-                            .truncate()
-                            .child(status_label),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("rsw-wrap-{key}")))
-                            .w(px(64.0))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                Switch::new(SharedString::from(format!("rsw-{key}")))
-                                    .checked(is_active)
-                                    .disabled(item.is_orphaned)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.toggle_mod_active(
-                                            cat_toggle.clone(),
-                                            name_toggle.clone(),
-                                            is_active,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-            }))
+                        )
+                        .track_scroll(&self.list_scroll_handle)
+                        .size_full(),
+                    ),
+            )
     }
 }
