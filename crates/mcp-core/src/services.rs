@@ -5126,14 +5126,28 @@ mod tests {
     #[test]
     fn record_activity_accepts_warning_and_filters_by_game() {
         let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("ActivityTestGame");
+        fs::create_dir_all(&game_dir).unwrap();
         let core = AppCore::new(dir.path().to_path_buf());
+        let profile = core
+            .add_custom_game_sync(NewCustomGamePayload {
+                name: "Activity Test Game".to_string(),
+                game_path: game_dir.to_string_lossy().to_string(),
+                exe_name: String::new(),
+                mod_folder: "mods".to_string(),
+                icon: None,
+                banner_color: None,
+                steam_app_id: None,
+                nexus_domain: None,
+            })
+            .unwrap();
         core.record_activity_sync(
-            Some("nier_automata".into()),
+            Some(profile.id.clone()),
             "warning",
             "Aviso de prueba".into(),
         )
         .expect("warning level should be accepted");
-        let entries = core.get_activity_sync("nier_automata").unwrap();
+        let entries = core.get_activity_sync(&profile.id).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].level, "warning");
         assert_eq!(entries[0].message, "Aviso de prueba");

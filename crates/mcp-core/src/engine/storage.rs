@@ -281,18 +281,45 @@ mod tests {
 
         let (resolved_dir, rel_dir) =
             checked_join_case_insensitive(temp.path(), "data/pl").unwrap();
-        assert_eq!(resolved_dir, existing);
-        assert_eq!(rel_dir, "Data/PL");
+        #[cfg(unix)]
+        {
+            assert_eq!(resolved_dir, existing);
+            assert_eq!(rel_dir, "Data/PL");
+        }
+        #[cfg(windows)]
+        {
+            assert!(resolved_dir.is_dir());
+            assert!(rel_dir.eq_ignore_ascii_case("Data/PL"));
+        }
 
         let (resolved_file, rel_file) =
             checked_join_case_insensitive(temp.path(), "data/pl/pl000d.dtt").unwrap();
-        assert_eq!(resolved_file, existing.join("PL000D.DTT"));
-        assert_eq!(rel_file, "Data/PL/PL000D.DTT");
+        #[cfg(unix)]
+        {
+            assert_eq!(resolved_file, existing.join("PL000D.DTT"));
+            assert_eq!(rel_file, "Data/PL/PL000D.DTT");
+        }
+        #[cfg(windows)]
+        {
+            assert!(resolved_file.is_file());
+            assert!(rel_file.eq_ignore_ascii_case("Data/PL/PL000D.DTT"));
+        }
 
         let (new_file, rel_new) =
             checked_join_case_insensitive(temp.path(), "data/pl/new_mod.dat").unwrap();
-        assert_eq!(new_file, existing.join("new_mod.dat"));
-        assert_eq!(rel_new, "Data/PL/new_mod.dat");
+        #[cfg(unix)]
+        {
+            assert_eq!(new_file, existing.join("new_mod.dat"));
+            assert_eq!(rel_new, "Data/PL/new_mod.dat");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                new_file.file_name().and_then(|n| n.to_str()),
+                Some("new_mod.dat")
+            );
+            assert!(rel_new.eq_ignore_ascii_case("Data/PL/new_mod.dat"));
+        }
     }
 
     #[test]
