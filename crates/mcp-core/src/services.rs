@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::adoption::{AdoptionEngine, UntrackedModGroup};
 use crate::engine::backups::BackupEntry;
-use crate::engine::catalog::{GameCatalog, ModItem};
+use crate::engine::catalog::{GameCatalog, ModComponent, ModItem};
 use crate::engine::detector::{ModDetector, ModProposal};
 use crate::engine::diagnostics::DiagnosticReport;
 use crate::engine::extractor::Extractor;
@@ -60,12 +60,35 @@ pub struct ActivityEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRecipeSyncReport {
+    pub synced: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
 pub fn sanitize_ui_scale(scale: f32) -> f32 {
     if !scale.is_finite() {
         1.0
     } else {
         scale.clamp(0.85, 1.45)
     }
+}
+
+pub fn sanitize_cover_fit_mode(mode: &str) -> String {
+    match mode.trim() {
+        "cover" => "cover".to_string(),
+        "contain" => "contain".to_string(),
+        _ => "cover_top".to_string(),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cover_fit_mode() -> String {
+    "cover_top".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +101,16 @@ pub struct UiSettings {
     pub ui_scale: f32,
     pub reduce_motion: bool,
     pub hide_empty_categories: bool,
+    #[serde(default = "default_true")]
+    pub nexus_group_by_mod_id: bool,
+    #[serde(default = "default_true")]
+    pub nexus_save_gallery: bool,
+    #[serde(default = "default_true")]
+    pub nexus_auto_clean_downloads: bool,
+    #[serde(default)]
+    pub blur_nsfw_covers: bool,
+    #[serde(default = "default_cover_fit_mode")]
+    pub cover_fit_mode: String,
 }
 
 impl Default for UiSettings {
@@ -90,6 +123,11 @@ impl Default for UiSettings {
             ui_scale: 1.0,
             reduce_motion: false,
             hide_empty_categories: false,
+            nexus_group_by_mod_id: true,
+            nexus_save_gallery: true,
+            nexus_auto_clean_downloads: true,
+            blur_nsfw_covers: false,
+            cover_fit_mode: default_cover_fit_mode(),
         }
     }
 }
@@ -138,6 +176,60 @@ pub enum NexusInstallNameMode {
     ModOnly,
 }
 
+#[derive(Debug, Clone)]
+pub struct NexusInstallOptions {
+    pub name_mode: NexusInstallNameMode,
+    pub group_by_mod_id: bool,
+    pub preferred_cover_url: Option<String>,
+    pub save_gallery_images: bool,
+    pub auto_clean_download: bool,
+    pub reuse_cached_download: bool,
+}
+
+impl Default for NexusInstallOptions {
+    fn default() -> Self {
+        Self {
+            name_mode: NexusInstallNameMode::ModAndFile,
+            group_by_mod_id: true,
+            preferred_cover_url: None,
+            save_gallery_images: true,
+            auto_clean_download: true,
+            reuse_cached_download: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NexusInstallOutcome {
+    pub item: ModItem,
+    pub added_to_package: bool,
+    pub updated_existing: bool,
+    pub cover_applied: bool,
+    pub gallery_saved: usize,
+    pub reused_cached_download: bool,
+}
+
+pub fn safe_nexus_archive_filename(mod_id: u64, file: &NexusModFile) -> String {
+    let raw_name = if file.file_name.trim().is_empty() {
+        format!("{}-{}.zip", mod_id, file.file_id)
+    } else {
+        file.file_name.clone()
+    };
+    Path::new(&raw_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("nexus_mod.zip")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 pub fn resolve_nexus_install_name(
     mod_title: &str,
     file_title: &str,
@@ -172,6 +264,103 @@ pub fn resolve_nexus_install_name(
                 m.to_string()
             } else {
                 f.to_string()
+            }
+        }
+    }
+}
+
+fn is_ignorable_conflict_asset(rel: &str) -> bool {
+    let low = rel.to_ascii_lowercase();
+    let fname = low.rsplit('/').next().unwrap_or(&low);
+    fname.starts_with("preview.")
+        || fname.starts_with("preview_")
+        || fname.starts_with("gallery_")
+        || matches!(
+            fname.rsplit('.').next().unwrap_or(""),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "txt" | "md" | "rtf"
+        )
+}
+
+fn is_primary_nexus_component(comp: &ModComponent) -> bool {
+    match comp.nexus_category.as_deref() {
+        Some(cat) => {
+            let trimmed = cat.trim();
+            trimmed.eq_ignore_ascii_case("MAIN") || trimmed.eq_ignore_ascii_case("OLD_VERSION")
+        }
+        None => comp.nexus_file_id.is_some() || comp.id.starts_with("nx_"),
+    }
+}
+
+fn is_split_part_name(name: &str) -> bool {
+    static SPLIT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = SPLIT_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:part|parte|pt|disc|disk|vol|volume)\s*\.?\s*\d+\b|\b\d+\s+of\s+\d+\b",
+        )
+        .expect("valid split part regex")
+    });
+    re.is_match(name)
+}
+
+pub fn components_conflict(a: &ModComponent, b: &ModComponent) -> bool {
+    if !a.category.eq_ignore_ascii_case(&b.category) {
+        return false;
+    }
+    if is_primary_nexus_component(a)
+        && is_primary_nexus_component(b)
+        && !(is_split_part_name(&a.name) && is_split_part_name(&b.name))
+    {
+        return true;
+    }
+    let a_paths: std::collections::HashSet<String> = a
+        .files
+        .iter()
+        .map(|f| {
+            let norm = f.replace('\\', "/");
+            a.deploy_relative_path(&norm).to_ascii_lowercase()
+        })
+        .filter(|p| !p.is_empty() && !is_ignorable_conflict_asset(p))
+        .collect();
+    if a_paths.is_empty() {
+        return false;
+    }
+    b.files.iter().any(|f| {
+        let norm = f.replace('\\', "/");
+        let dep = b.deploy_relative_path(&norm).to_ascii_lowercase();
+        !dep.is_empty() && !is_ignorable_conflict_asset(&dep) && a_paths.contains(&dep)
+    })
+}
+
+fn ensure_non_conflicting_active_components(item: &mut ModItem) {
+    if item.components.is_empty() {
+        return;
+    }
+    let any_active = item.components.iter().any(|c| c.is_active);
+    let mut kept: Vec<ModComponent> = Vec::new();
+    if any_active {
+        for comp in &mut item.components {
+            if comp.is_active {
+                if kept.iter().any(|k| components_conflict(k, comp)) {
+                    comp.is_active = false;
+                } else {
+                    kept.push(comp.clone());
+                }
+            }
+        }
+    } else {
+        let mut order: Vec<usize> = (0..item.components.len()).collect();
+        order.sort_by_key(|&idx| {
+            let is_main = item.components[idx]
+                .nexus_category
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("MAIN"));
+            if is_main { 0 } else { 1 }
+        });
+        for idx in order {
+            let candidate = item.components[idx].clone();
+            if !kept.iter().any(|k| components_conflict(k, &candidate)) {
+                item.components[idx].is_active = true;
+                kept.push(candidate);
             }
         }
     }
@@ -299,12 +488,14 @@ impl AppCore {
             Err(_) => UiSettings::default(),
         };
         settings.ui_scale = sanitize_ui_scale(settings.ui_scale);
+        settings.cover_fit_mode = sanitize_cover_fit_mode(&settings.cover_fit_mode);
         settings
     }
 
     pub fn save_ui_settings_sync(&self, settings: &UiSettings) -> Result<(), AppError> {
         let mut normalized = settings.clone();
         normalized.ui_scale = sanitize_ui_scale(normalized.ui_scale);
+        normalized.cover_fit_mode = sanitize_cover_fit_mode(&normalized.cover_fit_mode);
         let path = self.base_dir.join("ui_settings.json");
         let bytes = serde_json::to_vec_pretty(&normalized)?;
         crate::engine::storage::atomic_write(&path, &bytes)?;
@@ -540,6 +731,9 @@ impl AppCore {
             let mut components = proposal.components.clone();
             let mut variants = proposal.variants.clone();
             for comp in &mut components {
+                if !was_active {
+                    comp.is_active = false;
+                }
                 if comp.preview_image.is_none() {
                     comp.preview_image = GameCatalog::match_subpackage_preview(
                         &comp.id,
@@ -659,9 +853,7 @@ impl AppCore {
             let mut catalog = GameCatalog::load_or_create(&cat_path)?;
 
             if let Some(item) = catalog.get_mod_mut(category, mod_name) {
-                for component in &mut item.components {
-                    component.is_active = true;
-                }
+                ensure_non_conflicting_active_components(item);
             }
             let res = ModInstaller::activate_mod_with_cache(
                 profile,
@@ -684,15 +876,17 @@ impl AppCore {
                     for item in cat_mods.values_mut() {
                         let matches = item.name == mod_name;
                         item.is_active = matches;
-                        for c in &mut item.components {
-                            c.is_active = matches;
+                        if matches {
+                            ensure_non_conflicting_active_components(item);
+                        } else {
+                            for c in &mut item.components {
+                                c.is_active = false;
+                            }
                         }
                     }
                 } else if let Some(item) = cat_mods.get_mut(mod_name) {
                     item.is_active = true;
-                    for c in &mut item.components {
-                        c.is_active = true;
-                    }
+                    ensure_non_conflicting_active_components(item);
                 }
             }
             catalog.save(&cat_path)?;
@@ -731,9 +925,7 @@ impl AppCore {
             for (idx, (category, mod_name)) in items.iter().enumerate() {
                 on_progress(idx + 1, total, mod_name);
                 if let Some(item) = catalog.get_mod_mut(category, mod_name) {
-                    for component in &mut item.components {
-                        component.is_active = true;
-                    }
+                    ensure_non_conflicting_active_components(item);
                 }
                 ModInstaller::activate_mod_with_cache(
                     profile,
@@ -755,15 +947,17 @@ impl AppCore {
                         for item in cat_mods.values_mut() {
                             let matches = item.name == *mod_name;
                             item.is_active = matches;
-                            for c in &mut item.components {
-                                c.is_active = matches;
+                            if matches {
+                                ensure_non_conflicting_active_components(item);
+                            } else {
+                                for c in &mut item.components {
+                                    c.is_active = false;
+                                }
                             }
                         }
                     } else if let Some(item) = cat_mods.get_mut(mod_name) {
                         item.is_active = true;
-                        for c in &mut item.components {
-                            c.is_active = true;
-                        }
+                        ensure_non_conflicting_active_components(item);
                     }
                 }
                 count += 1;
@@ -1034,9 +1228,12 @@ impl AppCore {
     ) -> Result<Vec<(String, String, ActivationPreview)>, AppError> {
         self.run_game_blocking(game_id, |core, profile| {
             ModInstaller::ensure_game_not_running(profile)?;
-            let catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+            let mut catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
             let mut out = Vec::with_capacity(items.len());
             for (cat, name) in items {
+                if let Some(item) = catalog.get_mod_mut(cat, name) {
+                    ensure_non_conflicting_active_components(item);
+                }
                 let preview = ModInstaller::preview_activation_with_cache(
                     profile,
                     &catalog,
@@ -1144,15 +1341,28 @@ impl AppCore {
             let mod_item = catalog
                 .get_mod_mut(category, mod_name)
                 .ok_or_else(|| AppError::NotFound(format!("Mod '{}' no encontrado", mod_name)))?;
+            let was_deployed = mod_item.is_active;
 
-            let comp = mod_item
+            let target_idx = mod_item
                 .components
-                .iter_mut()
-                .find(|c| c.id == component_id)
+                .iter()
+                .position(|c| c.id == component_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Componente '{}' no encontrado", component_id))
                 })?;
-            comp.is_active = !comp.is_active;
+            let enabling = !mod_item.components[target_idx].is_active;
+            if enabling {
+                let target_clone = mod_item.components[target_idx].clone();
+                for (idx, other) in mod_item.components.iter_mut().enumerate() {
+                    if idx != target_idx
+                        && other.is_active
+                        && components_conflict(&target_clone, other)
+                    {
+                        other.is_active = false;
+                    }
+                }
+            }
+            mod_item.components[target_idx].is_active = enabling;
             mod_item.is_active = mod_item.components.iter().any(|c| c.is_active);
             let cloned = mod_item.clone();
             core.suppress_watcher_for(Duration::from_millis(1500));
@@ -1165,7 +1375,7 @@ impl AppCore {
                     Some(&core.hash_cache),
                     false,
                 )?;
-            } else {
+            } else if was_deployed || ModInstaller::has_deployment(profile, category, mod_name)? {
                 ModInstaller::deactivate_mod_with_cache(
                     profile,
                     &catalog,
@@ -1174,6 +1384,114 @@ impl AppCore {
                     Some(&core.hash_cache),
                     false,
                 )?;
+            }
+            catalog.save(&cat_path)?;
+            core.hash_cache.flush();
+            Ok(cloned)
+        })
+    }
+
+    pub fn remove_mod_component_sync(
+        &self,
+        game_id: &str,
+        category: &str,
+        mod_name: &str,
+        component_id: &str,
+    ) -> Result<ModItem, AppError> {
+        self.run_game_blocking(game_id, move |core, profile| {
+            ModInstaller::ensure_game_not_running(profile)?;
+            let cat_path = core.get_catalog_path(profile);
+            let mut catalog = GameCatalog::load_or_create(&cat_path)?;
+            let library_canon = profile.get_library_dir().canonicalize()?;
+
+            let mod_item = catalog
+                .get_mod_mut(category, mod_name)
+                .ok_or_else(|| AppError::NotFound(format!("Mod '{}' no encontrado", mod_name)))?;
+
+            if mod_item.components.len() < 2 {
+                return Err(AppError::OperationDenied(
+                    "Un paquete debe conservar al menos una parte; usa Eliminar mod para quitarlo completo.".into(),
+                ));
+            }
+            let pos = mod_item
+                .components
+                .iter()
+                .position(|c| c.id == component_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Componente '{}' no encontrado", component_id))
+                })?;
+            let sub_name = mod_item.components[pos].source_subdir.clone().ok_or_else(|| {
+                AppError::OperationDenied(
+                    "Solo se pueden quitar de forma individual las partes instaladas en subcarpeta aislada.".into(),
+                )
+            })?;
+
+            let was_deployed = mod_item.is_active;
+            let removed = mod_item.components.remove(pos);
+            let mod_dir = PathBuf::from(&mod_item.path);
+            let sub_dir = crate::engine::storage::checked_join(&mod_dir, &sub_name)?;
+            if sub_dir.exists() {
+                let mod_canon = mod_dir.canonicalize()?;
+                let sub_canon = sub_dir.canonicalize()?;
+                if !sub_canon.starts_with(&mod_canon) || !sub_canon.starts_with(&library_canon) {
+                    return Err(AppError::OperationDenied(
+                        "La subcarpeta del componente está fuera de la biblioteca.".into(),
+                    ));
+                }
+                fs::remove_dir_all(&sub_canon)?;
+            }
+
+            let prefix = format!("{}/", sub_name.trim_matches(['/', '\\']));
+            mod_item.files.retain(|f| {
+                let norm = f.replace('\\', "/");
+                !norm.starts_with(&prefix) && !removed.files.iter().any(|rf| rf == f)
+            });
+            mod_item.preview_images.retain(|img| {
+                let norm = img.replace('\\', "/");
+                !norm.contains(&format!("/{prefix}"))
+            });
+            if let Some(ref cp) = removed.preview_image {
+                let p = Path::new(cp);
+                if p.starts_with(&mod_dir) && !p.starts_with(&sub_dir) {
+                    let _ = fs::remove_file(p);
+                }
+                mod_item.preview_images.retain(|img| img != cp);
+            }
+            if mod_item
+                .preview_image
+                .as_deref()
+                .is_some_and(|p| !Path::new(p).is_file())
+            {
+                mod_item.preview_image = GameCatalog::detect_preview_image(&mod_dir);
+            }
+            mod_item.is_active = was_deployed && mod_item.components.iter().any(|c| c.is_active);
+            let calc_size = GameCatalog::calculate_dir_size(&mod_dir);
+            if calc_size > 0 {
+                mod_item.size_bytes = calc_size;
+            }
+            let cloned = mod_item.clone();
+
+            if was_deployed {
+                core.suppress_watcher_for(Duration::from_millis(1500));
+                if cloned.is_active {
+                    ModInstaller::activate_mod_with_cache(
+                        profile,
+                        &catalog,
+                        category,
+                        mod_name,
+                        Some(&core.hash_cache),
+                        false,
+                    )?;
+                } else {
+                    ModInstaller::deactivate_mod_with_cache(
+                        profile,
+                        &catalog,
+                        category,
+                        mod_name,
+                        Some(&core.hash_cache),
+                        false,
+                    )?;
+                }
             }
             catalog.save(&cat_path)?;
             core.hash_cache.flush();
@@ -1838,12 +2156,23 @@ impl AppCore {
             .lock()
             .map_err(|e| AppError::Custom(e.to_string()))?;
         let mut profiles = guard.clone();
-        if let Some(p) = profiles.iter_mut().find(|p| p.id == game_id) {
-            if new_path.trim().is_empty() || !Path::new(&new_path).is_dir() {
-                return Err(AppError::NotFound(
-                    "Selecciona una carpeta de juego existente".into(),
-                ));
+        if new_path.trim().is_empty() || !Path::new(&new_path).is_dir() {
+            return Err(AppError::NotFound(
+                "Selecciona una carpeta de juego existente".into(),
+            ));
+        }
+
+        if profiles.iter().all(|p| p.id != game_id) {
+            if let Some(def_p) = crate::engine::profiles::get_default_profiles(&self.base_dir)
+                .into_iter()
+                .find(|p| p.id == game_id)
+            {
+                crate::engine::profiles::unmark_profile_dismissed(&self.base_dir, game_id);
+                profiles.push(def_p);
             }
+        }
+
+        if let Some(p) = profiles.iter_mut().find(|p| p.id == game_id) {
             p.game_path = new_path;
             p.update_installed_status();
 
@@ -2368,6 +2697,7 @@ impl AppCore {
             supports_reshade: detected_engine == GameEngineKind::Unreal,
             supports_vortex_bridge: false,
             is_installed: PathBuf::from(&payload.game_path).exists(),
+            recipe: None,
         };
 
         let mut profiles = guard.clone();
@@ -2528,7 +2858,12 @@ impl AppCore {
         source_image_path: &str,
     ) -> Result<ModItem, AppError> {
         self.run_game_blocking(game_id, |_, profile| {
-            let bytes = crate::engine::images::read(Path::new(source_image_path))?;
+            let p = Path::new(source_image_path);
+            let meta = fs::metadata(p)?;
+            if meta.len() > crate::engine::images::MAX_IMAGE_BYTES {
+                return Err(AppError::Custom("La imagen supera 20 MiB".into()));
+            }
+            let bytes = fs::read(p)?;
             crate::engine::images::store(profile, category, mod_name, &bytes)
         })
     }
@@ -2610,7 +2945,12 @@ impl AppCore {
         source_image_path: &str,
     ) -> Result<ModItem, AppError> {
         self.run_game_blocking(game_id, |_, profile| {
-            let bytes = crate::engine::images::read(Path::new(source_image_path))?;
+            let p = Path::new(source_image_path);
+            let meta = fs::metadata(p)?;
+            if meta.len() > crate::engine::images::MAX_IMAGE_BYTES {
+                return Err(AppError::Custom("La imagen supera 20 MiB".into()));
+            }
+            let bytes = fs::read(p)?;
             crate::engine::images::add_gallery_image(profile, category, mod_name, &bytes)
         })
     }
@@ -2636,12 +2976,78 @@ impl AppCore {
         source_image_path: &str,
     ) -> Result<ModItem, AppError> {
         self.run_game_blocking(game_id, |_, profile| {
-            let bytes = crate::engine::images::read(Path::new(source_image_path))?;
+            let mut raw = Vec::new();
+            std::io::Read::read_to_end(
+                &mut fs::File::open(Path::new(source_image_path))?,
+                &mut raw,
+            )?;
             crate::engine::images::store_component_preview(
                 profile,
                 category,
                 mod_name,
                 component_id,
+                &raw,
+            )
+        })
+    }
+
+    pub fn paste_component_preview_sync(
+        &self,
+        game_id: &str,
+        category: &str,
+        mod_name: &str,
+        component_id: &str,
+    ) -> Result<ModItem, AppError> {
+        self.run_game_blocking(game_id, |_, profile| {
+            let bytes = crate::engine::images::clipboard()?;
+            crate::engine::images::store_component_preview(
+                profile,
+                category,
+                mod_name,
+                component_id,
+                &bytes,
+            )
+        })
+    }
+
+    pub fn set_variant_preview_image_sync(
+        &self,
+        game_id: &str,
+        category: &str,
+        mod_name: &str,
+        variant_id: &str,
+        source_image_path: &str,
+    ) -> Result<ModItem, AppError> {
+        self.run_game_blocking(game_id, |_, profile| {
+            let mut raw = Vec::new();
+            std::io::Read::read_to_end(
+                &mut fs::File::open(Path::new(source_image_path))?,
+                &mut raw,
+            )?;
+            crate::engine::images::store_variant_preview(
+                profile,
+                category,
+                mod_name,
+                variant_id,
+                &raw,
+            )
+        })
+    }
+
+    pub fn paste_variant_preview_sync(
+        &self,
+        game_id: &str,
+        category: &str,
+        mod_name: &str,
+        variant_id: &str,
+    ) -> Result<ModItem, AppError> {
+        self.run_game_blocking(game_id, |_, profile| {
+            let bytes = crate::engine::images::clipboard()?;
+            crate::engine::images::store_variant_preview(
+                profile,
+                category,
+                mod_name,
+                variant_id,
                 &bytes,
             )
         })
@@ -2668,6 +3074,180 @@ impl AppCore {
 
     pub async fn open_app_data_dir(self: &Arc<Self>) -> Result<String, AppError> {
         self.spawn(|core| core.open_app_data_dir_sync()).await
+    }
+
+    pub fn open_recipes_folder_sync(&self) -> Result<String, AppError> {
+        let dir = crate::engine::game_defs::recipes_dir(&self.base_dir);
+        fs::create_dir_all(&dir)?;
+        crate::engine::platform::open_folder(&dir)?;
+        Ok(dir.to_string_lossy().to_string())
+    }
+
+    pub fn reload_recipes_sync(&self) -> Result<(usize, Vec<String>), AppError> {
+        let diagnostics = crate::engine::game_defs::list_recipe_diagnostics(&self.base_dir);
+        let updated = crate::engine::profiles::load_profiles(&self.base_dir);
+        let count = updated.len();
+        {
+            let mut guard = self
+                .profiles
+                .lock()
+                .map_err(|e| AppError::Custom(e.to_string()))?;
+            *guard = updated;
+            self.refresh_watcher_paths(&guard)?;
+        }
+        Ok((count, diagnostics))
+    }
+
+    pub fn find_missing_dependencies_sync(
+        &self,
+        game_id: &str,
+        mod_name: &str,
+        nexus_mod_id: Option<u64>,
+        mod_files: &[String],
+        nexus_requirements: &[crate::engine::nexus::NexusModRequirement],
+    ) -> Vec<crate::engine::recipes::MissingDependency> {
+        let Some(profile) = self.get_profile(game_id) else {
+            return Vec::new();
+        };
+        let cat_path = self.get_catalog_path(&profile);
+        let catalog = GameCatalog::load_or_create(&cat_path).unwrap_or_default();
+        crate::engine::recipes::find_missing_dependencies(
+            &profile,
+            &catalog,
+            mod_name,
+            nexus_mod_id,
+            mod_files,
+            nexus_requirements,
+        )
+    }
+
+    pub async fn sync_remote_recipes(
+        &self,
+        repo: Option<String>,
+    ) -> Result<RemoteRecipeSyncReport, AppError> {
+        #[derive(Deserialize)]
+        struct GhContentEntry {
+            name: String,
+            #[serde(rename = "type")]
+            kind: String,
+            download_url: Option<String>,
+        }
+
+        let repo_slug = repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::engine::game_defs::DEFAULT_RECIPES_REPO);
+        if !repo_slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+            || repo_slug.split('/').count() != 2
+        {
+            return Err(AppError::Custom("Repositorio de recetas inválido".into()));
+        }
+
+        let client = reqwest::Client::builder()
+            .user_agent(format!("ModControlerPro/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| AppError::Custom(e.to_string()))?;
+
+        let api_url = format!("https://api.github.com/repos/{repo_slug}/contents/recipes");
+        let resp = client
+            .get(&api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| AppError::Custom(format!("No se pudo consultar {repo_slug}: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::Custom(format!(
+                "GitHub devolvió {} al consultar {repo_slug}/recipes",
+                resp.status()
+            )));
+        }
+
+        let entries: Vec<GhContentEntry> = resp
+            .json()
+            .await
+            .map_err(|e| AppError::Custom(format!("Respuesta inválida de GitHub: {e}")))?;
+
+        let rec_dir = crate::engine::game_defs::recipes_dir(&self.base_dir);
+        fs::create_dir_all(&rec_dir)?;
+
+        let mut synced = 0usize;
+        let mut skipped = 0usize;
+        let mut errors = Vec::new();
+
+        for entry in entries {
+            if entry.kind != "file" || entry.name.starts_with('_') {
+                continue;
+            }
+            let lower = entry.name.to_ascii_lowercase();
+            let is_json = lower.ends_with(".json");
+            let is_toml = lower.ends_with(".toml");
+            if !is_json && !is_toml {
+                continue;
+            }
+            if crate::engine::storage::relative_path(&entry.name)
+                .map(|p| p.components().count() != 1)
+                .unwrap_or(true)
+            {
+                skipped += 1;
+                continue;
+            }
+            let Some(dl_url) = entry.download_url.as_deref() else {
+                skipped += 1;
+                continue;
+            };
+            let parsed_url = match url::Url::parse(dl_url) {
+                Ok(u)
+                    if u.scheme() == "https"
+                        && u.host_str() == Some("raw.githubusercontent.com") =>
+                {
+                    u
+                }
+                _ => {
+                    errors.push(format!("{}: origen no permitido", entry.name));
+                    continue;
+                }
+            };
+
+            let body = match client.get(parsed_url).send().await {
+                Ok(r) if r.status().is_success() => match r.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", entry.name));
+                        continue;
+                    }
+                },
+                Ok(r) => {
+                    errors.push(format!("{}: HTTP {}", entry.name, r.status()));
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(format!("{}: {e}", entry.name));
+                    continue;
+                }
+            };
+
+            if let Err(err) =
+                crate::engine::game_defs::validate_recipe_content(&body, is_json, &self.base_dir)
+            {
+                errors.push(format!("{}: {err}", entry.name));
+                continue;
+            }
+
+            let target = rec_dir.join(&entry.name);
+            crate::engine::storage::atomic_write(&target, body.as_bytes())?;
+            synced += 1;
+        }
+
+        let _ = self.reload_recipes_sync()?;
+        Ok(RemoteRecipeSyncReport {
+            synced,
+            skipped,
+            errors,
+        })
     }
 
     pub fn repair_orphaned_mods_sync(&self, game_id: &str) -> Result<GameRepairSummary, AppError> {
@@ -2785,7 +3365,10 @@ impl AppCore {
         mod_name: &str,
     ) -> Result<ActivationPreview, AppError> {
         self.run_game_blocking(game_id, |core, profile| {
-            let catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+            let mut catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+            if let Some(item) = catalog.get_mod_mut(category, mod_name) {
+                ensure_non_conflicting_active_components(item);
+            }
             ModInstaller::preview_activation(profile, &catalog, category, mod_name)
         })
     }
@@ -3213,6 +3796,62 @@ impl AppCore {
         Ok(imported)
     }
 
+    pub fn set_game_nexus_domain_sync(
+        &self,
+        game_id: &str,
+        raw_domain: Option<String>,
+    ) -> Result<GameProfile, AppError> {
+        let normalized = match raw_domain {
+            Some(raw) if !raw.trim().is_empty() => {
+                let slug = crate::engine::nexus::sanitize_nexus_domain_input(&raw).ok_or_else(
+                    || {
+                        AppError::Custom(
+                            "Dominio de Nexus inválido. Usa un slug (ej. darksouls2) o una URL de nexusmods.com."
+                                .into(),
+                        )
+                    },
+                )?;
+                Some(slug)
+            }
+            _ => None,
+        };
+
+        let mut guard = self
+            .profiles
+            .lock()
+            .map_err(|e| AppError::Custom(e.to_string()))?;
+        let mut profiles = guard.clone();
+        let pos = profiles
+            .iter()
+            .position(|p| p.id == game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        profiles[pos].nexus_domain = normalized;
+        let updated = profiles[pos].clone();
+        save_profiles(&self.base_dir, &profiles)?;
+        *guard = profiles;
+        Ok(updated)
+    }
+
+    pub async fn resolve_and_save_game_nexus_domain(
+        &self,
+        game_id: &str,
+    ) -> Result<Option<GameProfile>, AppError> {
+        let profile = self
+            .get_profile(game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+        let api_key = self.nexus_auth().load_api_key();
+        let resolved = self
+            .nexus_client
+            .resolve_game_domain(&profile.name, api_key.as_deref())
+            .await?;
+        if let Some(domain) = resolved {
+            let updated = self.set_game_nexus_domain_sync(game_id, Some(domain))?;
+            Ok(Some(updated))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn register_nxm_protocol_sync(&self) -> Result<String, AppError> {
         register_nxm_protocol()
     }
@@ -3284,6 +3923,416 @@ impl AppCore {
             .await
     }
 
+    pub fn nexus_cache_size_bytes_sync(&self) -> u64 {
+        let mut total = 0u64;
+        for sub in ["nexus_downloads", "nexus_thumbs"] {
+            let dir = self.base_dir.join("cache").join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            total = total.saturating_add(meta.len());
+                        }
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    pub fn clear_nexus_cache_sync(&self) -> Result<(usize, u64), AppError> {
+        let mut removed = 0usize;
+        let mut freed = 0u64;
+        for sub in ["nexus_downloads", "nexus_thumbs"] {
+            let dir = self.base_dir.join("cache").join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            let dir_canon = dir.canonicalize()?;
+            for entry in fs::read_dir(&dir)?.flatten() {
+                let path = entry.path();
+                if let Ok(canon) = path.canonicalize() {
+                    if canon.starts_with(&dir_canon) && canon.is_file() {
+                        let size = fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+                        fs::remove_file(&canon)?;
+                        removed += 1;
+                        freed = freed.saturating_add(size);
+                    }
+                }
+            }
+        }
+        Ok((removed, freed))
+    }
+
+    async fn fetch_nexus_image_with_cache(
+        &self,
+        url: &str,
+        cache_keys: &[String],
+    ) -> Option<Vec<u8>> {
+        let cache_dir = self.base_dir.join("cache").join("nexus_thumbs");
+        for key in cache_keys {
+            let safe_key: String = key
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            for ext in ["jpg", "png", "webp"] {
+                let cached = cache_dir.join(format!("{safe_key}.{ext}"));
+                if cached.is_file() {
+                    if let Ok(bytes) = fs::read(&cached) {
+                        if crate::engine::images::decode_bytes(&bytes).is_ok() {
+                            return Some(bytes);
+                        }
+                    }
+                }
+            }
+        }
+        self.nexus_client.fetch_image_bytes(url).await.ok()
+    }
+
+    pub fn install_nexus_archive_grouped_sync(
+        &self,
+        game_id: &str,
+        detail: &NexusModDetail,
+        file: &NexusModFile,
+        archive_path: &Path,
+    ) -> Result<(String, String, bool, bool), AppError> {
+        let proposal = self.analyze_archive_sync(game_id, &archive_path.to_string_lossy())?;
+        let sanitize_title = |raw: &str| -> String {
+            raw.chars()
+                .map(|c| {
+                    if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let clean_mod_title = sanitize_title(detail.summary.name.trim());
+        let clean_file_title = sanitize_title(file.name.trim());
+        let comp_label = if !clean_file_title.is_empty() {
+            clean_file_title.clone()
+        } else if !file.file_name.trim().is_empty() {
+            file.file_name.clone()
+        } else {
+            format!("Archivo #{}", file.file_id)
+        };
+        let subdir_name = format!("nx_{}", file.file_id);
+        let preserve_subfolders = !proposal.components.is_empty() || !proposal.variants.is_empty();
+
+        self.run_game_blocking(game_id, |core, profile| {
+            let cat_path = core.get_catalog_path(profile);
+            let mut catalog = GameCatalog::load_or_create(&cat_path)?;
+            let library_dir = profile.get_library_dir();
+            fs::create_dir_all(&library_dir)?;
+            let library_canon = library_dir.canonicalize()?;
+
+            let existing_loc = catalog.categories.iter().find_map(|(cat_name, mods)| {
+                mods.iter().find_map(|(m_name, item)| {
+                    (item.nexus_mod_id == Some(detail.summary.mod_id))
+                        .then(|| (cat_name.clone(), m_name.clone()))
+                })
+            });
+
+            if let Some((existing_cat, existing_name)) = existing_loc {
+                let mut existing = catalog
+                    .categories
+                    .get(&existing_cat)
+                    .and_then(|m| m.get(&existing_name))
+                    .cloned()
+                    .ok_or_else(|| AppError::NotFound(format!("Mod '{existing_name}' no encontrado")))?;
+
+                if existing.components.is_empty() {
+                    let legacy_files: Vec<String> = existing.library_files().cloned().collect();
+                    let legacy_id = existing
+                        .nexus_file_id
+                        .map(|id| format!("nx_{id}"))
+                        .unwrap_or_else(|| "nx_legacy".to_string());
+                    let legacy_nx_cat = existing
+                        .nexus_file_id
+                        .and_then(|fid| detail.files.iter().find(|f| f.file_id == fid))
+                        .map(|f| f.category.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| existing.nexus_mod_id.map(|_| "MAIN".to_string()));
+                    existing.components.push(ModComponent {
+                        id: legacy_id,
+                        name: existing.name.clone(),
+                        category: existing.category.clone(),
+                        files: legacy_files,
+                        is_active: existing.is_active,
+                        preview_image: None,
+                        source_subdir: None,
+                        nexus_file_id: existing.nexus_file_id,
+                        nexus_version: existing.nexus_version.clone(),
+                        nexus_category: legacy_nx_cat,
+                    });
+                }
+
+                let mut mod_dir = PathBuf::from(&existing.path);
+                if !mod_dir.exists() {
+                    mod_dir = crate::engine::storage::checked_join(
+                        &library_dir,
+                        &format!("{existing_cat}/{existing_name}"),
+                    )?;
+                    fs::create_dir_all(&mod_dir)?;
+                    existing.path = mod_dir.to_string_lossy().to_string();
+                }
+
+                let was_deployed = existing.is_active;
+                let existing_comp_idx = existing.components.iter().position(|c| {
+                    c.nexus_file_id == Some(file.file_id) || c.id == subdir_name
+                });
+                let was_same_file = existing_comp_idx.is_some();
+                let was_same_active = existing_comp_idx
+                    .is_some_and(|idx| existing.components[idx].is_active);
+                let old_comp_preview = existing_comp_idx
+                    .and_then(|idx| existing.components[idx].preview_image.clone());
+
+                let sub_dir = crate::engine::storage::checked_join(&mod_dir, &subdir_name)?;
+                if sub_dir.exists() {
+                    let mod_canon = mod_dir.canonicalize()?;
+                    let sub_canon = sub_dir.canonicalize()?;
+                    if !sub_canon.starts_with(&mod_canon) || !sub_canon.starts_with(&library_canon) {
+                        return Err(AppError::OperationDenied(
+                            "La subcarpeta del paquete está fuera de la biblioteca.".into(),
+                        ));
+                    }
+                    fs::remove_dir_all(&sub_canon)?;
+                }
+                fs::create_dir_all(&sub_dir)?;
+
+                let extracted_files = if preserve_subfolders {
+                    Extractor::extract_archive_preserving_subfolders(
+                        archive_path,
+                        &sub_dir,
+                        &proposal.file_mappings,
+                    )?
+                } else {
+                    Extractor::extract_archive(archive_path, &sub_dir, &proposal.file_mappings)?
+                };
+                let rel_files: Vec<String> = extracted_files
+                    .iter()
+                    .filter_map(|f| {
+                        f.strip_prefix(&mod_dir)
+                            .ok()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    })
+                    .collect();
+
+                let sub_images = GameCatalog::detect_preview_images(&sub_dir);
+                for img in &sub_images {
+                    if !existing.preview_images.contains(img) {
+                        existing.preview_images.push(img.clone());
+                    }
+                }
+                let comp_preview = old_comp_preview
+                    .filter(|p| Path::new(p).is_file())
+                    .or_else(|| sub_images.first().cloned());
+
+                let mut new_comp = ModComponent {
+                    id: subdir_name.clone(),
+                    name: comp_label,
+                    category: proposal.primary_category.clone(),
+                    files: rel_files,
+                    is_active: false,
+                    preview_image: comp_preview,
+                    source_subdir: Some(subdir_name.clone()),
+                    nexus_file_id: Some(file.file_id),
+                    nexus_version: (!file.version.trim().is_empty())
+                        .then(|| file.version.trim().to_string()),
+                    nexus_category: (!file.category.trim().is_empty())
+                        .then(|| file.category.trim().to_string()),
+                };
+
+                let comp_is_active = if was_same_file {
+                    was_same_active && was_deployed
+                } else {
+                    false
+                };
+                new_comp.is_active = comp_is_active;
+
+                if let Some(idx) = existing_comp_idx {
+                    existing.components[idx] = new_comp;
+                } else {
+                    existing.components.push(new_comp);
+                }
+
+                if existing.components.len() == 1 && !proposal.variants.is_empty() {
+                    let prev_active = existing.active_variant_id.clone();
+                    existing.variants = proposal.variants.clone();
+                    existing.active_variant_id = prev_active
+                        .filter(|id| existing.variants.iter().any(|v| &v.id == id))
+                        .or_else(|| existing.variants.first().map(|v| v.id.clone()));
+                }
+
+                let mut merged_files = Vec::new();
+                for c in &existing.components {
+                    for f in &c.files {
+                        if !merged_files.contains(f) {
+                            merged_files.push(f.clone());
+                        }
+                    }
+                }
+                existing.files = merged_files;
+                existing.is_active = was_deployed && existing.components.iter().any(|c| c.is_active);
+                existing.is_orphaned = !existing.has_library_files(&mod_dir);
+                let calc_size = GameCatalog::calculate_dir_size(&mod_dir);
+                if calc_size > 0 {
+                    existing.size_bytes = calc_size;
+                }
+                existing.nexus_adult_content = detail.summary.adult_content;
+                catalog.add_or_update(existing.clone());
+                catalog.save(&cat_path)?;
+
+                if existing.is_active && was_same_file && comp_is_active {
+                    core.suppress_watcher_for(Duration::from_millis(1500));
+                    ModInstaller::activate_mod_with_cache(
+                        profile,
+                        &catalog,
+                        &existing_cat,
+                        &existing_name,
+                        Some(&core.hash_cache),
+                        false,
+                    )?;
+                    core.hash_cache.flush();
+                }
+
+                return Ok((existing_cat, existing_name, !was_same_file, was_same_file));
+            }
+
+            let base_name = if !clean_mod_title.is_empty() {
+                clean_mod_title.clone()
+            } else {
+                comp_label.clone()
+            };
+            let collides = |candidate: &str| -> bool {
+                catalog
+                    .categories
+                    .get(&proposal.primary_category)
+                    .and_then(|c| c.get(candidate))
+                    .is_some_and(|existing| existing.nexus_mod_id != Some(detail.summary.mod_id))
+            };
+            let target_name = if !collides(&base_name) {
+                base_name
+            } else {
+                format!("{base_name} (#{})", detail.summary.mod_id)
+            };
+
+            let rel_name = crate::engine::storage::relative_path(&target_name)?;
+            if rel_name.components().count() != 1 {
+                return Err(AppError::Custom("Nombre de paquete inválido".into()));
+            }
+            let dest_mod_dir = crate::engine::storage::checked_join(
+                &library_dir,
+                &format!("{}/{}", proposal.primary_category, target_name),
+            )?;
+            let sub_dir = crate::engine::storage::checked_join(&dest_mod_dir, &subdir_name)?;
+            fs::create_dir_all(&sub_dir)?;
+
+            let extracted_files = if preserve_subfolders {
+                Extractor::extract_archive_preserving_subfolders(
+                    archive_path,
+                    &sub_dir,
+                    &proposal.file_mappings,
+                )?
+            } else {
+                Extractor::extract_archive(archive_path, &sub_dir, &proposal.file_mappings)?
+            };
+            let rel_files: Vec<String> = extracted_files
+                .iter()
+                .filter_map(|f| {
+                    f.strip_prefix(&dest_mod_dir)
+                        .ok()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                })
+                .collect();
+
+            let sub_images = GameCatalog::detect_preview_images(&sub_dir);
+            let all_images = GameCatalog::detect_preview_images(&dest_mod_dir);
+            let comp = ModComponent {
+                id: subdir_name.clone(),
+                name: comp_label,
+                category: proposal.primary_category.clone(),
+                files: rel_files.clone(),
+                is_active: false,
+                preview_image: sub_images.first().cloned(),
+                source_subdir: Some(subdir_name),
+                nexus_file_id: Some(file.file_id),
+                nexus_version: (!file.version.trim().is_empty())
+                    .then(|| file.version.trim().to_string()),
+                nexus_category: (!file.category.trim().is_empty())
+                    .then(|| file.category.trim().to_string()),
+            };
+
+            let size_bytes = {
+                let s = GameCatalog::calculate_dir_size(&dest_mod_dir);
+                if s > 0 {
+                    s
+                } else {
+                    fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0)
+                }
+            };
+            let mod_item = ModItem {
+                name: target_name.clone(),
+                category: proposal.primary_category.clone(),
+                files: rel_files,
+                source_archive: Some(archive_path.to_string_lossy().into_owned()),
+                path: dest_mod_dir.to_string_lossy().into_owned(),
+                is_active: false,
+                is_orphaned: false,
+                size_bytes,
+                is_adopted: false,
+                quarantine_path: None,
+                preview_image: all_images.first().cloned(),
+                preview_images: all_images,
+                components: vec![comp],
+                variants: proposal.variants.clone(),
+                active_variant_id: proposal.variants.first().map(|v| v.id.clone()),
+                imported_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+                preview_hidden: false,
+                preview_is_custom: false,
+                preview_revision: 0,
+                nexus_game_domain: Some(detail.summary.game_domain.clone()),
+                nexus_mod_id: Some(detail.summary.mod_id),
+                nexus_file_id: Some(file.file_id),
+                nexus_version: (!file.version.trim().is_empty())
+                    .then(|| file.version.trim().to_string()),
+                nexus_latest_version: (!detail.summary.version.trim().is_empty())
+                    .then(|| detail.summary.version.trim().to_string()),
+                nexus_author: (!detail.summary.author.trim().is_empty())
+                    .then(|| detail.summary.author.clone()),
+                nexus_summary: (!detail.summary.summary.trim().is_empty())
+                    .then(|| detail.summary.summary.clone()),
+                nexus_adult_content: detail.summary.adult_content,
+            };
+
+            if !mod_item.has_library_files(&dest_mod_dir) {
+                return Err(AppError::Custom(
+                    "La importación no produjo todos los archivos del mod; el catálogo no se ha actualizado".into(),
+                ));
+            }
+            catalog.add_or_update(mod_item);
+            catalog.save(&cat_path)?;
+
+            Ok((proposal.primary_category, target_name, false, false))
+        })
+    }
+
     fn apply_nexus_metadata_and_cover_sync(
         &self,
         game_id: &str,
@@ -3292,17 +4341,84 @@ impl AppCore {
         detail: &NexusModDetail,
         file_id: Option<u64>,
         cover_bytes: Option<Vec<u8>>,
-    ) -> Result<ModItem, AppError> {
-        if let Some(bytes) = cover_bytes {
+        force_cover: bool,
+        gallery_images: Vec<(String, Vec<u8>)>,
+    ) -> Result<(ModItem, bool, usize), AppError> {
+        let mut cover_applied = false;
+        let mut gallery_saved = 0usize;
+
+        if let Some(ref bytes) = cover_bytes {
+            let should_store = self.run_game_blocking(game_id, |core, profile| {
+                let catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+                let item = catalog
+                    .categories
+                    .get(category)
+                    .and_then(|c| c.get(mod_name))
+                    .ok_or_else(|| AppError::NotFound(format!("Mod '{mod_name}' no encontrado")))?;
+                let has_dedicated_preview = item.preview_image.as_deref().is_some_and(|p| {
+                    let path = Path::new(p);
+                    path.is_file()
+                        && path.parent().is_some_and(|parent| parent == Path::new(&item.path))
+                        && path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| {
+                                let low = n.to_ascii_lowercase();
+                                low.starts_with("preview.") || low.starts_with("gallery_")
+                            })
+                });
+                Ok(!item.preview_hidden && (force_cover || (!item.preview_is_custom && !has_dedicated_preview)))
+            })?;
+            if should_store {
+                let lock = self.catalog_lock(game_id)?;
+                let _guard = lock.lock().map_err(|e| AppError::Custom(e.to_string()))?;
+                let profile = self
+                    .get_profile(game_id)
+                    .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
+                if crate::engine::images::store_with_origin(
+                    &profile,
+                    category,
+                    mod_name,
+                    bytes,
+                    false,
+                )
+                .is_ok()
+                {
+                    cover_applied = true;
+                }
+            }
+        }
+
+        if !gallery_images.is_empty() {
             let lock = self.catalog_lock(game_id)?;
             let _guard = lock.lock().map_err(|e| AppError::Custom(e.to_string()))?;
             let profile = self
                 .get_profile(game_id)
                 .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
-            let _ = crate::engine::images::store(&profile, category, mod_name, &bytes);
+            let existing_imgs = GameCatalog::load_or_create(&self.get_catalog_path(&profile))?
+                .categories
+                .get(category)
+                .and_then(|c| c.get(mod_name))
+                .map(|m| m.preview_images.clone())
+                .unwrap_or_default();
+            for (stem, bytes) in gallery_images {
+                let already_saved = existing_imgs.iter().any(|p| p.contains(&stem));
+                if !already_saved
+                    && crate::engine::images::add_named_gallery_image(
+                        &profile,
+                        category,
+                        mod_name,
+                        &stem,
+                        &bytes,
+                    )
+                    .is_ok()
+                {
+                    gallery_saved += 1;
+                }
+            }
         }
 
-        self.run_game_blocking(game_id, |core, profile| {
+        let updated = self.run_game_blocking(game_id, |core, profile| {
             let cat_path = core.get_catalog_path(profile);
             let mut catalog = GameCatalog::load_or_create(&cat_path)?;
             let item = catalog
@@ -3310,7 +4426,8 @@ impl AppCore {
                 .ok_or_else(|| AppError::NotFound(format!("Mod '{mod_name}' no encontrado")))?;
             item.nexus_game_domain = Some(detail.summary.game_domain.clone());
             item.nexus_mod_id = Some(detail.summary.mod_id);
-            if file_id.is_some() {
+            item.nexus_adult_content = detail.summary.adult_content;
+            if file_id.is_some() && item.components.len() <= 1 {
                 item.nexus_file_id = file_id;
             }
             let installed_ver = file_id
@@ -3318,7 +4435,7 @@ impl AppCore {
                 .map(|f| f.version.trim())
                 .filter(|v| !v.is_empty())
                 .unwrap_or(detail.summary.version.trim());
-            if !installed_ver.is_empty() {
+            if !installed_ver.is_empty() && item.components.len() <= 1 {
                 item.nexus_version = Some(installed_ver.to_string());
             }
             if !detail.summary.version.trim().is_empty() {
@@ -3330,10 +4447,26 @@ impl AppCore {
             if !detail.summary.summary.trim().is_empty() {
                 item.nexus_summary = Some(detail.summary.summary.clone());
             }
+            for comp in &mut item.components {
+                if let Some(fid) = comp.nexus_file_id {
+                    if let Some(nf) = detail.files.iter().find(|f| f.file_id == fid) {
+                        if comp.nexus_category.is_none() && !nf.category.trim().is_empty() {
+                            comp.nexus_category = Some(nf.category.trim().to_string());
+                        }
+                        if comp.nexus_version.is_none() && !nf.version.trim().is_empty() {
+                            comp.nexus_version = Some(nf.version.trim().to_string());
+                        }
+                    }
+                } else if comp.nexus_category.is_none() && comp.id.starts_with("nx_") {
+                    comp.nexus_category = Some("MAIN".to_string());
+                }
+            }
             let updated = item.clone();
             catalog.save(&cat_path)?;
             Ok(updated)
-        })
+        })?;
+
+        Ok((updated, cover_applied, gallery_saved))
     }
 
     pub async fn nexus_install_mod_file(
@@ -3387,160 +4520,284 @@ impl AppCore {
         nxm_key: Option<String>,
         nxm_expires: Option<u64>,
         name_mode: NexusInstallNameMode,
-        mut on_progress: F,
+        on_progress: F,
     ) -> Result<ModItem, AppError>
     where
         F: FnMut(u64, Option<u64>, &str),
     {
-        let api_key = self.nexus_auth().load_api_key().ok_or_else(|| {
-            AppError::OperationDenied(
-                "Conecta tu cuenta de Nexus Mods en Configuración -> Nexus Mods para descargar.".into(),
-            )
-        })?;
-
-        on_progress(0, None, "Solicitando enlace CDN...");
-        let links = self
-            .nexus_client
-            .get_download_links(
-                &detail.summary.game_domain,
-                detail.summary.mod_id,
-                file.file_id,
-                &api_key,
-                nxm_key.as_deref(),
+        let opts = NexusInstallOptions {
+            name_mode,
+            ..Default::default()
+        };
+        let outcome = self
+            .nexus_install_mod_file_detailed(
+                game_id,
+                detail,
+                file,
+                nxm_key,
                 nxm_expires,
+                &opts,
+                on_progress,
             )
             .await?;
+        Ok(outcome.item)
+    }
 
-        let download_url = links
-            .first()
-            .map(|l| l.uri.as_str())
-            .ok_or_else(|| AppError::Custom("No se encontró espejo CDN disponible".into()))?;
-
-        let raw_name = if file.file_name.trim().is_empty() {
-            format!("{}-{}.zip", detail.summary.mod_id, file.file_id)
-        } else {
-            file.file_name.clone()
-        };
-        let safe_name: String = Path::new(&raw_name)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("nexus_mod.zip")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-
-        let download_dest = self
-            .base_dir
+    pub fn nexus_download_archive_path(&self, mod_id: u64, file: &NexusModFile) -> PathBuf {
+        self.base_dir
             .join("cache")
             .join("nexus_downloads")
-            .join(&safe_name);
-        let archive_path = self
-            .nexus_client
-            .download_to_path_with_progress(download_url, &download_dest, |dl, tot| {
-                on_progress(dl, tot, "Descargando");
-            })
-            .await?;
+            .join(safe_nexus_archive_filename(mod_id, file))
+    }
 
-        on_progress(file.size_bytes, Some(file.size_bytes), "Analizando e instalando...");
-        let mut proposal = self.analyze_archive_sync(
-            game_id,
-            &archive_path.to_string_lossy(),
-        )?;
+    pub fn find_cached_nexus_download(&self, mod_id: u64, file: &NexusModFile) -> Option<PathBuf> {
+        let path = self.nexus_download_archive_path(mod_id, file);
+        let meta = fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        if file.size_bytes == 0 || meta.len().abs_diff(file.size_bytes) <= 4096 {
+            Some(path)
+        } else {
+            None
+        }
+    }
 
-        let sanitize_title = |raw: &str| -> String {
-            raw.chars()
-                .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { ' ' } else { c })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-
-        let existing_for_file = self
-            .run_game_blocking(game_id, |core, profile| {
-                let catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
-                for mods in catalog.categories.values() {
-                    for item in mods.values() {
-                        if item.nexus_mod_id == Some(detail.summary.mod_id)
-                            && item.nexus_file_id == Some(file.file_id)
-                        {
-                            return Ok(Some((item.category.clone(), item.name.clone())));
-                        }
-                    }
-                }
-                Ok(None)
-            })
-            .ok()
+    pub async fn nexus_install_mod_file_detailed<F>(
+        &self,
+        game_id: &str,
+        detail: &NexusModDetail,
+        file: &NexusModFile,
+        nxm_key: Option<String>,
+        nxm_expires: Option<u64>,
+        opts: &NexusInstallOptions,
+        mut on_progress: F,
+    ) -> Result<NexusInstallOutcome, AppError>
+    where
+        F: FnMut(u64, Option<u64>, &str),
+    {
+        let downloads_dir = self.base_dir.join("cache").join("nexus_downloads");
+        let cached_path = opts
+            .reuse_cached_download
+            .then(|| self.find_cached_nexus_download(detail.summary.mod_id, file))
             .flatten();
 
-        if let Some((existing_cat, existing_name)) = existing_for_file {
-            proposal.primary_category = existing_cat;
-            proposal.clean_name = existing_name;
+        let (archive_path, reused_cached_download) = if let Some(existing_path) = cached_path {
+            let size = fs::metadata(&existing_path)
+                .map(|m| m.len())
+                .unwrap_or(file.size_bytes);
+            on_progress(size, Some(size), "Usando archivo ya descargado...");
+            (existing_path, true)
         } else {
-            let clean_mod_title = sanitize_title(detail.summary.name.trim());
-            let clean_file_title = sanitize_title(file.name.trim());
-            let resolved = resolve_nexus_install_name(
-                &clean_mod_title,
-                &clean_file_title,
-                detail.files.len(),
-                name_mode,
-            );
-            if !resolved.is_empty() {
-                proposal.clean_name = resolved;
-            }
-            let final_cat = proposal.primary_category.clone();
-            let base_name = proposal.clean_name.clone();
-            if let Ok(disambiguated) = self.run_game_blocking(game_id, |core, profile| {
-                let catalog = GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
-                let collides = |candidate: &str| -> bool {
-                    catalog
-                        .categories
-                        .get(&final_cat)
-                        .and_then(|c| c.get(candidate))
-                        .is_some_and(|existing| {
-                            existing.nexus_mod_id != Some(detail.summary.mod_id)
-                                || existing.nexus_file_id != Some(file.file_id)
+            let api_key = self.nexus_auth().load_api_key().ok_or_else(|| {
+                AppError::OperationDenied(
+                    "Conecta tu cuenta de Nexus Mods en Configuración -> Nexus Mods para descargar.".into(),
+                )
+            })?;
+
+            on_progress(0, None, "Solicitando enlace CDN...");
+            let links = self
+                .nexus_client
+                .get_download_links(
+                    &detail.summary.game_domain,
+                    detail.summary.mod_id,
+                    file.file_id,
+                    &api_key,
+                    nxm_key.as_deref(),
+                    nxm_expires,
+                )
+                .await?;
+
+            let download_url = links
+                .first()
+                .map(|l| l.uri.as_str())
+                .ok_or_else(|| AppError::Custom("No se encontró espejo CDN disponible".into()))?;
+
+            let download_dest = self.nexus_download_archive_path(detail.summary.mod_id, file);
+            let path = self
+                .nexus_client
+                .download_to_path_with_progress(download_url, &download_dest, |dl, tot| {
+                    on_progress(dl, tot, "Descargando");
+                })
+                .await?;
+            (path, false)
+        };
+
+        on_progress(file.size_bytes, Some(file.size_bytes), "Analizando e instalando...");
+        let (target_category, target_name, added_to_package, updated_existing) =
+            if opts.group_by_mod_id {
+                self.install_nexus_archive_grouped_sync(game_id, detail, file, &archive_path)?
+            } else {
+                let mut proposal =
+                    self.analyze_archive_sync(game_id, &archive_path.to_string_lossy())?;
+                let sanitize_title = |raw: &str| -> String {
+                    raw.chars()
+                        .map(|c| {
+                            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                                ' '
+                            } else {
+                                c
+                            }
                         })
+                        .collect::<String>()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 };
-                if !collides(&base_name) {
-                    return Ok(base_name);
-                }
-                if !clean_file_title.is_empty() && !base_name.eq_ignore_ascii_case(&clean_file_title) {
-                    let with_file = format!("{base_name} - {clean_file_title}");
-                    if !collides(&with_file) {
-                        return Ok(with_file);
+
+                let existing_for_file = self
+                    .run_game_blocking(game_id, |core, profile| {
+                        let catalog =
+                            GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+                        for mods in catalog.categories.values() {
+                            for item in mods.values() {
+                                if item.nexus_mod_id == Some(detail.summary.mod_id)
+                                    && item.nexus_file_id == Some(file.file_id)
+                                {
+                                    return Ok(Some((item.category.clone(), item.name.clone())));
+                                }
+                            }
+                        }
+                        Ok(None)
+                    })
+                    .ok()
+                    .flatten();
+
+                let mut was_updated = false;
+                if let Some((existing_cat, existing_name)) = existing_for_file {
+                    proposal.primary_category = existing_cat;
+                    proposal.clean_name = existing_name;
+                    was_updated = true;
+                } else {
+                    let clean_mod_title = sanitize_title(detail.summary.name.trim());
+                    let clean_file_title = sanitize_title(file.name.trim());
+                    let resolved = resolve_nexus_install_name(
+                        &clean_mod_title,
+                        &clean_file_title,
+                        detail.files.len(),
+                        opts.name_mode,
+                    );
+                    if !resolved.is_empty() {
+                        proposal.clean_name = resolved;
+                    }
+                    let final_cat = proposal.primary_category.clone();
+                    let base_name = proposal.clean_name.clone();
+                    if let Ok(disambiguated) = self.run_game_blocking(game_id, |core, profile| {
+                        let catalog =
+                            GameCatalog::load_or_create(&core.get_catalog_path(profile))?;
+                        let collides = |candidate: &str| -> bool {
+                            catalog
+                                .categories
+                                .get(&final_cat)
+                                .and_then(|c| c.get(candidate))
+                                .is_some_and(|existing| {
+                                    existing.nexus_mod_id != Some(detail.summary.mod_id)
+                                        || existing.nexus_file_id != Some(file.file_id)
+                                })
+                        };
+                        if !collides(&base_name) {
+                            return Ok(base_name);
+                        }
+                        if !clean_file_title.is_empty()
+                            && !base_name.eq_ignore_ascii_case(&clean_file_title)
+                        {
+                            let with_file = format!("{base_name} - {clean_file_title}");
+                            if !collides(&with_file) {
+                                return Ok(with_file);
+                            }
+                        }
+                        Ok(format!("{base_name} (#{})", file.file_id))
+                    }) {
+                        proposal.clean_name = disambiguated;
                     }
                 }
-                Ok(format!("{base_name} (#{})", file.file_id))
-            }) {
-                proposal.clean_name = disambiguated;
+
+                let cat = proposal.primary_category.clone();
+                let name = proposal.clean_name.clone();
+                self.install_proposal_sync(game_id, proposal)?;
+                (cat, name, false, was_updated)
+            };
+
+        let domain_key = detail.summary.game_domain.trim().to_ascii_lowercase();
+        let mod_id = detail.summary.mod_id;
+        let force_cover = opts.preferred_cover_url.is_some();
+
+        let mut used_cover_url: Option<String> = None;
+        let mut cover_bytes: Option<Vec<u8>> = None;
+        if let Some(ref pref) = opts.preferred_cover_url {
+            let mut hints = Vec::new();
+            if let Some(idx) = detail.gallery_urls.iter().position(|u| u == pref) {
+                hints.push(format!("{domain_key}_{mod_id}_gal_{idx}"));
+            }
+            hints.push(format!("{domain_key}_{mod_id}"));
+            if let Some(b) = self.fetch_nexus_image_with_cache(pref, &hints).await {
+                used_cover_url = Some(pref.clone());
+                cover_bytes = Some(b);
+            }
+        }
+        if cover_bytes.is_none() {
+            if let Some(ref pic_url) = detail.summary.picture_url {
+                let hints = [
+                    format!("{domain_key}_{mod_id}_gal_0"),
+                    format!("{domain_key}_{mod_id}"),
+                ];
+                if let Some(b) = self.fetch_nexus_image_with_cache(pic_url, &hints).await {
+                    used_cover_url = Some(pic_url.clone());
+                    cover_bytes = Some(b);
+                }
+            }
+        }
+        if cover_bytes.is_none() {
+            if let Some(ref thumb_url) = detail.summary.thumbnail_url {
+                let hints = [format!("{domain_key}_{mod_id}")];
+                if let Some(b) = self.fetch_nexus_image_with_cache(thumb_url, &hints).await {
+                    used_cover_url = Some(thumb_url.clone());
+                    cover_bytes = Some(b);
+                }
             }
         }
 
-        let target_category = proposal.primary_category.clone();
-        let target_name = proposal.clean_name.clone();
-        self.install_proposal_sync(game_id, proposal)?;
+        let mut gallery_images = Vec::new();
+        if opts.save_gallery_images && detail.gallery_urls.len() > 1 {
+            for (idx, url) in detail.gallery_urls.iter().enumerate() {
+                if gallery_images.len() >= 5 {
+                    break;
+                }
+                if used_cover_url.as_deref() == Some(url.as_str()) {
+                    continue;
+                }
+                if let Some(bytes) = self
+                    .fetch_nexus_image_with_cache(url, &[format!("{domain_key}_{mod_id}_gal_{idx}")])
+                    .await
+                {
+                    gallery_images.push((format!("gallery_nx_{idx}"), bytes));
+                }
+            }
+        }
 
-        let cover_bytes = if let Some(ref pic_url) = detail.summary.picture_url {
-            self.nexus_client.fetch_image_bytes(pic_url).await.ok()
-        } else {
-            None
-        };
-
-        self.apply_nexus_metadata_and_cover_sync(
+        let (item, cover_applied, gallery_saved) = self.apply_nexus_metadata_and_cover_sync(
             game_id,
             &target_category,
             &target_name,
             detail,
             Some(file.file_id),
             cover_bytes,
-        )
+            force_cover,
+            gallery_images,
+        )?;
+
+        if opts.auto_clean_download && archive_path.starts_with(&downloads_dir) && archive_path.is_file() {
+            let _ = fs::remove_file(&archive_path);
+        }
+
+        Ok(NexusInstallOutcome {
+            item,
+            added_to_package,
+            updated_existing,
+            cover_applied,
+            gallery_saved,
+            reused_cached_download,
+        })
     }
 
     pub async fn nexus_install_from_nxm(
@@ -3575,8 +4832,28 @@ impl AppCore {
         game_id: &str,
         link: &NxmLink,
         name_mode: NexusInstallNameMode,
-        mut on_progress: F,
+        on_progress: F,
     ) -> Result<ModItem, AppError>
+    where
+        F: FnMut(u64, Option<u64>, &str),
+    {
+        let opts = NexusInstallOptions {
+            name_mode,
+            ..Default::default()
+        };
+        let outcome = self
+            .nexus_install_from_nxm_detailed(game_id, link, &opts, on_progress)
+            .await?;
+        Ok(outcome.item)
+    }
+
+    pub async fn nexus_install_from_nxm_detailed<F>(
+        &self,
+        game_id: &str,
+        link: &NxmLink,
+        opts: &NexusInstallOptions,
+        mut on_progress: F,
+    ) -> Result<NexusInstallOutcome, AppError>
     where
         F: FnMut(u64, Option<u64>, &str),
     {
@@ -3609,13 +4886,13 @@ impl AppCore {
                 .ok_or_else(|| AppError::NotFound("El mod no tiene archivos descargables".into()))?
         };
 
-        self.nexus_install_mod_file_with_options(
+        self.nexus_install_mod_file_detailed(
             game_id,
             &detail,
             &chosen_file,
             link.key.clone(),
             link.expires,
-            name_mode,
+            opts,
             on_progress,
         )
         .await
@@ -3782,12 +5059,32 @@ impl AppCore {
 
             match detail_res {
                 Ok(detail) => {
-                    let cover_bytes = if item.preview_image.is_none() && !item.preview_hidden {
+                    let domain_key = detail.summary.game_domain.trim().to_ascii_lowercase();
+                    let mid = detail.summary.mod_id;
+                    let cover_bytes = if item.preview_image.is_none()
+                        && !item.preview_hidden
+                        && !item.preview_is_custom
+                    {
+                        let mut b = None;
                         if let Some(ref pic_url) = detail.summary.picture_url {
-                            self.nexus_client.fetch_image_bytes(pic_url).await.ok()
-                        } else {
-                            None
+                            b = self
+                                .fetch_nexus_image_with_cache(
+                                    pic_url,
+                                    &[format!("{domain_key}_{mid}_gal_0"), format!("{domain_key}_{mid}")],
+                                )
+                                .await;
                         }
+                        if b.is_none() {
+                            if let Some(ref thumb_url) = detail.summary.thumbnail_url {
+                                b = self
+                                    .fetch_nexus_image_with_cache(
+                                        thumb_url,
+                                        &[format!("{domain_key}_{mid}")],
+                                    )
+                                    .await;
+                            }
+                        }
+                        b
                     } else {
                         None
                     };
@@ -3798,6 +5095,8 @@ impl AppCore {
                         &detail,
                         item.nexus_file_id,
                         cover_bytes,
+                        false,
+                        Vec::new(),
                     ) {
                         report.failed += 1;
                         report.details.push(format!("{}: {e}", item.name));
@@ -3905,6 +5204,11 @@ mod tests {
         fs::create_dir_all(&game_dir).unwrap();
 
         let core = AppCore::new(dir.path().to_path_buf());
+        core.save_game_path_sync(
+            "alice_madness_returns",
+            game_dir.to_string_lossy().to_string(),
+        )
+        .unwrap();
         assert!(core.remove_game_profile_sync("alice_madness_returns").unwrap());
         assert!(!core
             .get_games_sync()
@@ -4045,5 +5349,543 @@ mod tests {
             ),
             "Scarlet Hat Removal - Boss Scarlet"
         );
+    }
+
+    #[test]
+    fn nexus_package_grouping_toggles_conflicts_removes_part_and_preserves_custom_cover() {
+        use crate::engine::nexus::{NexusModDetail, NexusModFile, NexusModSummary};
+        use std::io::Write as _;
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(game_dir.path().join("SB/Content/Paks/~mods")).unwrap();
+
+        let core = AppCore::new(data_dir.path().to_path_buf());
+        core.save_game_path_sync("stellar_blade", game_dir.path().to_string_lossy().into_owned())
+            .unwrap();
+
+        let make_zip = |path: &Path, entries: &[(&str, &[u8])]| {
+            let f = fs::File::create(path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(content).unwrap();
+            }
+            zw.finish().unwrap();
+        };
+
+        let archives_dir = tempfile::tempdir().unwrap();
+        let zip1 = archives_dir.path().join("main.zip");
+        let zip2 = archives_dir.path().join("nomoles.zip");
+        let zip3 = archives_dir.path().join("pale.zip");
+        make_zip(&zip1, &[("Makeup_P.pak", b"main-pak")]);
+        make_zip(&zip2, &[("Makeup_P.pak", b"nomoles-pak")]);
+        make_zip(&zip3, &[("PaleAddon_P.pak", b"pale-pak")]);
+
+        let detail = NexusModDetail {
+            summary: NexusModSummary {
+                mod_id: 777,
+                game_id: 7804,
+                game_domain: "stellarblade".into(),
+                name: "Scarlet - Just Another Makeup".into(),
+                version: "1.2".into(),
+                author: "Author".into(),
+                summary: "Makeup variants".into(),
+                adult_content: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let f1 = NexusModFile {
+            file_id: 1001,
+            name: "Just Another Makeup".into(),
+            version: "1.2".into(),
+            category: "MAIN".into(),
+            file_name: "main.zip".into(),
+            ..Default::default()
+        };
+        let f2 = NexusModFile {
+            file_id: 1002,
+            name: "Just Another Makeup No Moles".into(),
+            version: "1.2".into(),
+            category: "MAIN".into(),
+            file_name: "nomoles.zip".into(),
+            ..Default::default()
+        };
+        let f3 = NexusModFile {
+            file_id: 1003,
+            name: "Scarlet Pale Addon".into(),
+            version: "1.0".into(),
+            category: "OPTIONAL".into(),
+            file_name: "pale.zip".into(),
+            ..Default::default()
+        };
+
+        let (cat, mod_name, added1, _) = core
+            .install_nexus_archive_grouped_sync("stellar_blade", &detail, &f1, &zip1)
+            .unwrap();
+        assert!(!added1);
+        let (_, _, added2, _) = core
+            .install_nexus_archive_grouped_sync("stellar_blade", &detail, &f2, &zip2)
+            .unwrap();
+        assert!(added2);
+        let (_, _, added3, _) = core
+            .install_nexus_archive_grouped_sync("stellar_blade", &detail, &f3, &zip3)
+            .unwrap();
+        assert!(added3);
+
+        // Package holds 3 components under the same mod card
+        let catalog = core.get_catalog_sync("stellar_blade").unwrap();
+        let pkg = catalog.categories.get(&cat).unwrap().get(&mod_name).unwrap();
+        assert_eq!(pkg.components.len(), 3);
+        assert!(pkg.nexus_adult_content);
+
+        // Activating package enables non-conflicting parts (f1 + f3), skipping conflicting f2
+        core.activate_mod_sync("stellar_blade", &cat, &mod_name).unwrap();
+        let deployed_main = game_dir.path().join("SB/Content/Paks/~mods/Makeup_P.pak");
+        assert_eq!(fs::read(&deployed_main).unwrap(), b"main-pak");
+        assert!(game_dir
+            .path()
+            .join("SB/Content/Paks/~mods/PaleAddon_P.pak")
+            .is_file());
+
+        // Toggling f2 switches off conflicting f1 automatically and deploys f2 while keeping f3
+        let toggled = core
+            .toggle_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_1002")
+            .unwrap();
+        assert!(!toggled.components.iter().find(|c| c.id == "nx_1001").unwrap().is_active);
+        assert!(toggled.components.iter().find(|c| c.id == "nx_1002").unwrap().is_active);
+        assert!(toggled.components.iter().find(|c| c.id == "nx_1003").unwrap().is_active);
+        assert_eq!(fs::read(&deployed_main).unwrap(), b"nomoles-pak");
+
+        // Custom cover is never overwritten by Nexus metadata/cover sync
+        let custom_img_path = archives_dir.path().join("user_cover.png");
+        let custom_img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]));
+        custom_img.save(&custom_img_path).unwrap();
+        let with_custom = core
+            .set_mod_preview_image_sync(
+                "stellar_blade",
+                &cat,
+                &mod_name,
+                custom_img_path.to_str().unwrap(),
+            )
+            .unwrap();
+        assert!(with_custom.preview_is_custom);
+
+        let nexus_img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]));
+        let mut nexus_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(nexus_img)
+            .write_to(&mut nexus_buf, image::ImageFormat::Png)
+            .unwrap();
+        let (after_meta, cover_applied, _) = core
+            .apply_nexus_metadata_and_cover_sync(
+                "stellar_blade",
+                &cat,
+                &mod_name,
+                &detail,
+                Some(1001),
+                Some(nexus_buf.into_inner()),
+                false,
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(!cover_applied);
+        assert!(after_meta.preview_is_custom);
+
+        // Removing part nx_1001 removes its folder and preserves remaining parts
+        let after_del = core
+            .remove_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_1001")
+            .unwrap();
+        assert_eq!(after_del.components.len(), 2);
+        assert!(!Path::new(&after_del.path).join("nx_1001").exists());
+    }
+
+    #[test]
+    fn nexus_cache_cleanup_and_ui_settings_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = AppCore::new(dir.path().to_path_buf());
+
+        let dl_dir = dir.path().join("cache").join("nexus_downloads");
+        let th_dir = dir.path().join("cache").join("nexus_thumbs");
+        let games_dir = dir.path().join("cache").join("games");
+        fs::create_dir_all(&dl_dir).unwrap();
+        fs::create_dir_all(&th_dir).unwrap();
+        fs::create_dir_all(&games_dir).unwrap();
+        fs::write(dl_dir.join("mod.zip"), vec![1u8; 1024]).unwrap();
+        fs::write(th_dir.join("thumb.jpg"), vec![2u8; 512]).unwrap();
+        fs::write(games_dir.join("keep.png"), vec![3u8; 256]).unwrap();
+
+        assert_eq!(core.nexus_cache_size_bytes_sync(), 1536);
+        let (removed, freed) = core.clear_nexus_cache_sync().unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 1536);
+        assert_eq!(core.nexus_cache_size_bytes_sync(), 0);
+        assert!(games_dir.join("keep.png").is_file(), "game covers cache must stay intact");
+
+        let custom = UiSettings {
+            nexus_group_by_mod_id: false,
+            nexus_save_gallery: false,
+            nexus_auto_clean_downloads: false,
+            blur_nsfw_covers: true,
+            cover_fit_mode: "contain".into(),
+            ..Default::default()
+        };
+        core.save_ui_settings_sync(&custom).unwrap();
+        let loaded = core.load_ui_settings_sync();
+        assert!(!loaded.nexus_group_by_mod_id);
+        assert!(!loaded.nexus_save_gallery);
+        assert!(!loaded.nexus_auto_clean_downloads);
+        assert!(loaded.blur_nsfw_covers);
+        assert_eq!(loaded.cover_fit_mode, "contain");
+    }
+
+    #[test]
+    fn nexus_install_reuses_cached_download_without_api_key_or_cdn() {
+        use crate::engine::nexus::{NexusModDetail, NexusModFile, NexusModSummary};
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("StellarBlade");
+        fs::create_dir_all(game_dir.join("SB/Content/Paks/~mods")).unwrap();
+        let core = AppCore::new(dir.path().to_path_buf());
+        core.save_game_path_sync("stellar_blade", game_dir.to_string_lossy().into_owned())
+            .unwrap();
+
+        let file = NexusModFile {
+            file_id: 3586,
+            name: "(TFD) Viessa Hot Springs - Eve".into(),
+            version: "2.0.1".into(),
+            category: "MAIN".into(),
+            size_bytes: 0,
+            file_name: "ViessaHotSprings-286-2-0-1.zip".into(),
+            is_primary: true,
+            ..Default::default()
+        };
+        let detail = NexusModDetail {
+            summary: NexusModSummary {
+                mod_id: 286,
+                game_domain: "stellarblade".into(),
+                name: "Eve x Viessa Hot Springs".into(),
+                version: "2.0.1".into(),
+                author: "SrPoolStrange".into(),
+                ..Default::default()
+            },
+            files: vec![file.clone()],
+            ..Default::default()
+        };
+
+        let cached_path = core.nexus_download_archive_path(286, &file);
+        fs::create_dir_all(cached_path.parent().unwrap()).unwrap();
+        {
+            let f = fs::File::create(&cached_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let zopts = zip::write::SimpleFileOptions::default();
+            zw.add_directory("Viessa/", zopts).unwrap();
+            zw.start_file("Viessa/Viessa_P.pak", zopts).unwrap();
+            zw.write_all(b"pak-payload").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(core.find_cached_nexus_download(286, &file).is_some());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let opts = NexusInstallOptions {
+            auto_clean_download: false,
+            reuse_cached_download: true,
+            ..Default::default()
+        };
+        let outcome = rt
+            .block_on(core.nexus_install_mod_file_detailed(
+                "stellar_blade",
+                &detail,
+                &file,
+                None,
+                None,
+                &opts,
+                |_, _, _| {},
+            ))
+            .unwrap();
+
+        assert!(outcome.reused_cached_download);
+        assert_eq!(outcome.item.nexus_mod_id, Some(286));
+        assert_eq!(outcome.item.components.len(), 1);
+        assert!(!outcome.item.is_active);
+        assert!(!outcome.item.components[0].is_active);
+        assert!(cached_path.is_file());
+    }
+
+    #[test]
+    fn nexus_package_starts_inactive_switches_different_filename_mains_and_deactivates_cleanly() {
+        use crate::engine::nexus::{NexusModDetail, NexusModFile, NexusModSummary};
+        use std::io::Write as _;
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mods_dir = game_dir.path().join("SB/Content/Paks/~mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+
+        let core = AppCore::new(data_dir.path().to_path_buf());
+        core.save_game_path_sync("stellar_blade", game_dir.path().to_string_lossy().into_owned())
+            .unwrap();
+
+        let make_zip = |path: &Path, entries: &[(&str, &[u8])]| {
+            let f = fs::File::create(path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(content).unwrap();
+            }
+            zw.finish().unwrap();
+        };
+
+        let archives_dir = tempfile::tempdir().unwrap();
+        let zip_cns = archives_dir.path().join("cns.zip");
+        let zip_std = archives_dir.path().join("standard.zip");
+        make_zip(&zip_cns, &[("SrPoolStrangeCNS_ViessaHotSprings_995.pak", b"cns")]);
+        make_zip(&zip_std, &[("SrPoolStrange_ViessaHotSprings_P.pak", b"std")]);
+
+        let detail = NexusModDetail {
+            summary: NexusModSummary {
+                mod_id: 286,
+                game_id: 7804,
+                game_domain: "stellarblade".into(),
+                name: "Eve x Viessa Hot Springs (CNS Compatible)".into(),
+                version: "2.1".into(),
+                author: "SrPoolStrange".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let f_cns = NexusModFile {
+            file_id: 3585,
+            name: "(TFD) Viessa Hot Springs (CNS) - Eve".into(),
+            version: "2.1".into(),
+            category: "MAIN".into(),
+            file_name: "cns.zip".into(),
+            ..Default::default()
+        };
+        let f_std = NexusModFile {
+            file_id: 3586,
+            name: "(TFD) Viessa Hot Springs - Eve".into(),
+            version: "2.0.1".into(),
+            category: "MAIN".into(),
+            file_name: "standard.zip".into(),
+            ..Default::default()
+        };
+
+        let (cat, mod_name, _, _) = core
+            .install_nexus_archive_grouped_sync("stellar_blade", &detail, &f_cns, &zip_cns)
+            .unwrap();
+        core.install_nexus_archive_grouped_sync("stellar_blade", &detail, &f_std, &zip_std)
+            .unwrap();
+
+        let cat_snapshot = core.get_catalog_sync("stellar_blade").unwrap();
+        let pkg = cat_snapshot.categories.get(&cat).unwrap().get(&mod_name).unwrap();
+        assert!(!pkg.is_active);
+        assert!(pkg.components.iter().all(|c| !c.is_active));
+
+        // Preview activation works on an inactive grouped package without mutating catalog on disk
+        let preview = core
+            .preview_activation_sync("stellar_blade", &cat, &mod_name)
+            .unwrap();
+        assert!(!preview.blocked);
+        assert_eq!(preview.files.len(), 1);
+        assert!(preview.files[0]
+            .path
+            .ends_with("SrPoolStrangeCNS_ViessaHotSprings_995.pak"));
+        let batch_preview = core
+            .preview_activation_batch_sync("stellar_blade", &[(cat.clone(), mod_name.clone())])
+            .unwrap();
+        assert_eq!(batch_preview.len(), 1);
+        assert_eq!(batch_preview[0].2.files.len(), 1);
+        let reloaded_after_preview = core.get_catalog_sync("stellar_blade").unwrap();
+        let pkg_after_preview = reloaded_after_preview
+            .categories
+            .get(&cat)
+            .unwrap()
+            .get(&mod_name)
+            .unwrap();
+        assert!(!pkg_after_preview.is_active);
+        assert!(pkg_after_preview.components.iter().all(|c| !c.is_active));
+
+        // Toggle second MAIN ON -> mod activates and deploys only f_std
+        let after_on = core
+            .toggle_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_3586")
+            .unwrap();
+        assert!(after_on.is_active);
+        assert!(!after_on.components.iter().find(|c| c.id == "nx_3585").unwrap().is_active);
+        assert!(after_on.components.iter().find(|c| c.id == "nx_3586").unwrap().is_active);
+        assert!(mods_dir.join("SrPoolStrange_ViessaHotSprings_P.pak").is_file());
+        assert!(!mods_dir.join("SrPoolStrangeCNS_ViessaHotSprings_995.pak").exists());
+
+        // Toggle first MAIN ON -> automatically disables second MAIN even with different filenames
+        let after_switch = core
+            .toggle_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_3585")
+            .unwrap();
+        assert!(after_switch.is_active);
+        assert!(after_switch.components.iter().find(|c| c.id == "nx_3585").unwrap().is_active);
+        assert!(!after_switch.components.iter().find(|c| c.id == "nx_3586").unwrap().is_active);
+        assert!(mods_dir.join("SrPoolStrangeCNS_ViessaHotSprings_995.pak").is_file());
+        assert!(!mods_dir.join("SrPoolStrange_ViessaHotSprings_P.pak").exists());
+
+        // Turn last active part OFF -> deactivates cleanly with no error
+        let after_off = core
+            .toggle_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_3585")
+            .unwrap();
+        assert!(!after_off.is_active);
+        assert!(after_off.components.iter().all(|c| !c.is_active));
+        assert!(!mods_dir.join("SrPoolStrangeCNS_ViessaHotSprings_995.pak").exists());
+
+        // Stale state guard: turning OFF a component that was marked active on an inactive mod succeeds
+        let profile = core.get_profile("stellar_blade").unwrap();
+        let cat_path = core.get_catalog_path(&profile);
+        let mut stale_cat = GameCatalog::load_or_create(&cat_path).unwrap();
+        stale_cat.get_mod_mut(&cat, &mod_name).unwrap().components[1].is_active = true;
+        stale_cat.save(&cat_path).unwrap();
+        let healed = core
+            .toggle_mod_component_sync("stellar_blade", &cat, &mod_name, "nx_3586")
+            .unwrap();
+        assert!(!healed.is_active);
+        assert!(healed.components.iter().all(|c| !c.is_active));
+
+        // Split parts (Part 1 + Part 2) stay non-conflicting
+        let part1 = ModComponent {
+            id: "nx_1".into(),
+            name: "Outfit Mod Part 1".into(),
+            category: "Paks".into(),
+            files: vec!["nx_1/part1_P.pak".into()],
+            is_active: false,
+            preview_image: None,
+            source_subdir: Some("nx_1".into()),
+            nexus_file_id: Some(1),
+            nexus_version: None,
+            nexus_category: Some("MAIN".into()),
+        };
+        let part2 = ModComponent {
+            id: "nx_2".into(),
+            name: "Outfit Mod Part 2".into(),
+            category: "Paks".into(),
+            files: vec!["nx_2/part2_P.pak".into()],
+            is_active: false,
+            preview_image: None,
+            source_subdir: Some("nx_2".into()),
+            nexus_file_id: Some(2),
+            nexus_version: None,
+            nexus_category: Some("MAIN".into()),
+        };
+        assert!(!components_conflict(&part1, &part2));
+    }
+
+    #[test]
+    fn nexus_cover_replaces_internal_spritesheet_preview_but_respects_dedicated_or_custom() {
+        use crate::engine::nexus::{NexusModDetail, NexusModSummary};
+
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("Silksong");
+        fs::create_dir_all(game_dir.join("Mods")).unwrap();
+        let core = AppCore::new(dir.path().to_path_buf());
+        core.save_game_path_sync("silksong", game_dir.to_string_lossy().into_owned())
+            .unwrap();
+
+        let profile = core.get_profile("silksong").unwrap();
+        let mod_dir = profile.get_library_dir().join("Mods").join("Cute Hornet");
+        let internal_dir = mod_dir.join("nx_3102");
+        fs::create_dir_all(&internal_dir).unwrap();
+        let internal_png = internal_dir.join("atlas0.png");
+
+        let mut png_bytes = std::io::Cursor::new(Vec::new());
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([220, 40, 80, 255]),
+        ));
+        img.write_to(&mut png_bytes, image::ImageFormat::Png).unwrap();
+        let png_data = png_bytes.into_inner();
+        fs::write(&internal_png, &png_data).unwrap();
+
+        let cat_path = core.get_catalog_path(&profile);
+        let mut cat = GameCatalog::load_or_create(&cat_path).unwrap();
+        cat.add_or_update(ModItem {
+            name: "Cute Hornet".into(),
+            category: "Mods".into(),
+            files: vec!["nx_3102/atlas0.png".into()],
+            path: mod_dir.to_string_lossy().into_owned(),
+            preview_image: Some(internal_png.to_string_lossy().into_owned()),
+            preview_images: vec![internal_png.to_string_lossy().into_owned()],
+            preview_is_custom: false,
+            ..Default::default()
+        });
+        cat.save(&cat_path).unwrap();
+
+        let detail = NexusModDetail {
+            summary: NexusModSummary {
+                mod_id: 203,
+                game_domain: "hollowknightsilksong".into(),
+                name: "Cute Hornet".into(),
+                version: "1.0.0".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // 1. Internal spritesheet preview must be replaced by Nexus cover even with force_cover=false
+        let (updated, cover_applied, _) = core
+            .apply_nexus_metadata_and_cover_sync(
+                "silksong",
+                "Mods",
+                "Cute Hornet",
+                &detail,
+                None,
+                Some(png_data.clone()),
+                false,
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(cover_applied);
+        let preview_path = PathBuf::from(updated.preview_image.as_deref().unwrap());
+        assert_eq!(preview_path.parent(), Some(mod_dir.as_path()));
+        assert!(preview_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("preview.")));
+
+        // 2. Once dedicated preview.<ext> exists in mod root, force_cover=false must keep it
+        let (_, cover_applied_again, _) = core
+            .apply_nexus_metadata_and_cover_sync(
+                "silksong",
+                "Mods",
+                "Cute Hornet",
+                &detail,
+                None,
+                Some(png_data.clone()),
+                false,
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(!cover_applied_again);
+
+        // 3. If preview_is_custom is true (even for an internal path), force_cover=false must respect it
+        let mut cat2 = GameCatalog::load_or_create(&cat_path).unwrap();
+        let item = cat2.get_mod_mut("Mods", "Cute Hornet").unwrap();
+        item.preview_image = Some(internal_png.to_string_lossy().into_owned());
+        item.preview_is_custom = true;
+        cat2.save(&cat_path).unwrap();
+
+        let (_, cover_applied_custom, _) = core
+            .apply_nexus_metadata_and_cover_sync(
+                "silksong",
+                "Mods",
+                "Cute Hornet",
+                &detail,
+                None,
+                Some(png_data),
+                false,
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(!cover_applied_custom);
     }
 }

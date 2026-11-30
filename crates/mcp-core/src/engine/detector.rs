@@ -95,81 +95,118 @@ impl ModDetector {
         let mut file_mappings: Vec<FileMapping> = Vec::new();
         let mut has_flat_files = false;
 
-        // Normalizar rutas internas
-        let norm_entries: Vec<(String, String)> = entries
+        // Normalizar rutas internas y descartar entradas que solo representan carpetas
+        let cleaned_entries: Vec<String> = entries
             .iter()
             .filter(|e| !e.ends_with('/') && !e.ends_with('\\'))
-            .map(|e| {
-                let norm = e.replace('\\', "/");
+            .map(|e| e.replace('\\', "/").trim_matches('/').to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        let norm_entries: Vec<(String, String)> = cleaned_entries
+            .iter()
+            .enumerate()
+            .filter(|(idx, norm)| {
+                let prefix = format!("{norm}/");
+                !cleaned_entries
+                    .iter()
+                    .enumerate()
+                    .any(|(j, other)| j != *idx && other.starts_with(&prefix))
+            })
+            .map(|(_, norm)| {
                 let filename = norm.split('/').last().unwrap_or("").to_string();
-                (norm, filename)
+                (norm.clone(), filename)
             })
             .collect();
 
-        // 1. Análisis heurístico según motor del juego
-        match profile.engine {
-            super::profiles::GameEngineKind::PlatinumNier => {
-                Self::analyze_nier_entries(
-                    &norm_entries,
-                    &clean_name,
-                    &mut category_scores,
-                    &mut file_mappings,
-                    &mut has_flat_files,
-                );
-            }
-            super::profiles::GameEngineKind::PlatinumReplicant => {
-                Self::analyze_replicant_entries(
-                    &norm_entries,
-                    &clean_name,
-                    &mut category_scores,
-                    &mut file_mappings,
-                    &mut has_flat_files,
-                );
-            }
-            super::profiles::GameEngineKind::FromSoft => {
-                Self::analyze_elden_entries(
-                    &norm_entries,
-                    &mut category_scores,
-                    &mut file_mappings,
-                    &mut has_flat_files,
-                );
-            }
-            super::profiles::GameEngineKind::Unreal3 => {
-                Self::analyze_alice_entries(
-                    &norm_entries,
-                    &clean_name,
-                    profile,
-                    &mut category_scores,
-                    &mut file_mappings,
-                    &mut has_flat_files,
-                );
-            }
-            super::profiles::GameEngineKind::Unreal => {
-                Self::analyze_unreal_entries(
-                    &norm_entries,
-                    &clean_name,
-                    profile,
-                    &mut category_scores,
-                    &mut file_mappings,
-                    &mut has_flat_files,
-                );
-            }
-            super::profiles::GameEngineKind::Unity | super::profiles::GameEngineKind::Generic => {
-                if profile.id == "black_myth_wukong" {
-                    Self::analyze_wukong_entries(
+        // 1. Análisis heurístico según receta declarativa o motor del juego
+        if let Some(recipe) = profile
+            .recipe
+            .as_ref()
+            .filter(|r| !r.install_rules.is_empty() && r.is_supported_schema())
+        {
+            Self::analyze_recipe_entries(
+                &norm_entries,
+                &clean_name,
+                profile,
+                recipe,
+                &mut category_scores,
+                &mut file_mappings,
+                &mut has_flat_files,
+            );
+        } else {
+            match profile.engine {
+                super::profiles::GameEngineKind::PlatinumNier => {
+                    Self::analyze_nier_entries(
+                        &norm_entries,
+                        &clean_name,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                }
+                super::profiles::GameEngineKind::PlatinumReplicant => {
+                    Self::analyze_replicant_entries(
+                        &norm_entries,
+                        &clean_name,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                }
+                super::profiles::GameEngineKind::FromSoft => {
+                    Self::analyze_elden_entries(
                         &norm_entries,
                         &mut category_scores,
                         &mut file_mappings,
                         &mut has_flat_files,
                     );
-                } else {
-                    Self::analyze_generic_entries(
+                }
+                super::profiles::GameEngineKind::Unreal3 => {
+                    Self::analyze_alice_entries(
+                        &norm_entries,
+                        &clean_name,
+                        profile,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                }
+                super::profiles::GameEngineKind::Unreal => {
+                    Self::analyze_unreal_entries(
+                        &norm_entries,
+                        &clean_name,
+                        profile,
+                        &mut category_scores,
+                        &mut file_mappings,
+                        &mut has_flat_files,
+                    );
+                }
+                super::profiles::GameEngineKind::Unity => {
+                    Self::analyze_unity_entries(
                         &norm_entries,
                         profile,
                         &mut category_scores,
                         &mut file_mappings,
                         &mut has_flat_files,
                     );
+                }
+                super::profiles::GameEngineKind::Generic => {
+                    if profile.id == "black_myth_wukong" {
+                        Self::analyze_wukong_entries(
+                            &norm_entries,
+                            &mut category_scores,
+                            &mut file_mappings,
+                            &mut has_flat_files,
+                        );
+                    } else {
+                        Self::analyze_generic_entries(
+                            &norm_entries,
+                            profile,
+                            &mut category_scores,
+                            &mut file_mappings,
+                            &mut has_flat_files,
+                        );
+                    }
                 }
             }
         }
@@ -298,6 +335,7 @@ impl ModDetector {
                 files: outfit_files,
                 is_active: true,
                 preview_image: None,
+                ..Default::default()
             });
             components.push(ModComponent {
                 id: "comp_weapon".to_string(),
@@ -306,6 +344,7 @@ impl ModDetector {
                 files: weapon_files,
                 is_active: true,
                 preview_image: None,
+                ..Default::default()
             });
         }
 
@@ -338,8 +377,9 @@ impl ModDetector {
         }
 
         let variant_keywords = [
-            "skirt", "color", "ver", "alt", "skin", "falda", "v1", "v2",
-            "with ", "no ", "body",
+            "skirt", "color", "ver", "alt", "skin", "falda", "v1", "v2", "with ", "no ",
+            "body", "barefoot", "heels", "pubic", "nude", "topless", "slim", "curvy",
+            "stockings", "original", "default", "hat", "hair",
         ];
 
         if folder_groups.len() >= 2 {
@@ -408,6 +448,7 @@ impl ModDetector {
                         files: items.into_iter().map(|(rel, _)| rel).collect(),
                         is_active: true,
                         preview_image: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -445,6 +486,7 @@ impl ModDetector {
                         files,
                         is_active: true,
                         preview_image: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -1211,6 +1253,197 @@ impl ModDetector {
         }
     }
 
+    fn analyze_recipe_entries(
+        entries: &[(String, String)],
+        clean_name: &str,
+        profile: &GameProfile,
+        recipe: &super::recipes::RecipeRules,
+        category_scores: &mut HashMap<String, f32>,
+        file_mappings: &mut Vec<FileMapping>,
+        _has_flat_files: &mut bool,
+    ) {
+        let default_cat = profile
+            .categories
+            .first()
+            .map(|c| c.id.as_str())
+            .unwrap_or("Mods");
+        let default_dir = profile
+            .categories
+            .first()
+            .map(|c| c.target_dir.as_str())
+            .unwrap_or("");
+
+        for (norm, filename) in entries {
+            if let Some(resolved) = recipe.resolve(norm, filename, clean_name, default_dir, entries)
+            {
+                let cat_id = resolved
+                    .category
+                    .unwrap_or_else(|| default_cat.to_string());
+                let weight = if cat_id == "ReShade" || cat_id == "BepInEx" {
+                    50.0
+                } else if cat_id == "LogicMods" || cat_id == "Skins" {
+                    30.0
+                } else {
+                    20.0
+                };
+                *category_scores.entry(cat_id).or_insert(0.0) += weight;
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: resolved.target_rel,
+                    file_name: filename.clone(),
+                });
+            } else if Self::is_image_filename(filename)
+                && matches!(profile.engine, super::profiles::GameEngineKind::Unreal)
+            {
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: filename.clone(),
+                    file_name: filename.clone(),
+                });
+            }
+        }
+    }
+
+    fn is_unity_package_metadata_file(filename: &str) -> bool {
+        let low = filename.to_ascii_lowercase();
+        matches!(
+            low.as_str(),
+            "readme.md"
+                | "readme.txt"
+                | "readme"
+                | "changelog.md"
+                | "changelog.txt"
+                | "license"
+                | "license.txt"
+                | "license.md"
+                | "sha256sums"
+                | "manifest.json"
+                | "icon.png"
+        )
+    }
+
+    fn is_bepinex_framework_archive(entries: &[(String, String)]) -> bool {
+        entries.iter().any(|(norm, filename)| {
+            let l = filename.to_ascii_lowercase();
+            let norm_l = norm.to_ascii_lowercase();
+            matches!(
+                l.as_str(),
+                "winhttp.dll"
+                    | "doorstop_config.ini"
+                    | ".doorstop_version"
+                    | "libdoorstop.so"
+                    | "run_bepinex.sh"
+                    | "bepinex.preloader.dll"
+            ) || norm_l.contains("bepinex/core/")
+        })
+    }
+
+    fn analyze_unity_entries(
+        entries: &[(String, String)],
+        profile: &GameProfile,
+        category_scores: &mut HashMap<String, f32>,
+        file_mappings: &mut Vec<FileMapping>,
+        _has_flat_files: &mut bool,
+    ) {
+        if Self::is_bepinex_framework_archive(entries) {
+            let cat_id = profile
+                .categories
+                .iter()
+                .find(|c| c.id == "BepInEx")
+                .or_else(|| profile.categories.first())
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| "BepInEx".to_string());
+            *category_scores.entry(cat_id).or_insert(0.0) += 100.0;
+            for (norm, filename) in entries {
+                let norm_l = norm.to_ascii_lowercase();
+                let target = if let Some(pos) = norm_l.find("bepinex/") {
+                    norm[pos..].to_string()
+                } else if let Some(pos) = norm_l.find("doorstop_libs/") {
+                    norm[pos..].to_string()
+                } else {
+                    filename.clone()
+                };
+                file_mappings.push(FileMapping {
+                    internal_path: norm.clone(),
+                    target_relative_path: target,
+                    file_name: filename.clone(),
+                });
+            }
+            return;
+        }
+
+        let has_dll = entries
+            .iter()
+            .any(|(_, f)| f.to_ascii_lowercase().ends_with(".dll"));
+        let has_active_txt = entries
+            .iter()
+            .any(|(_, f)| f.eq_ignore_ascii_case("active.txt"));
+        let has_png = entries
+            .iter()
+            .any(|(_, f)| f.to_ascii_lowercase().ends_with(".png"));
+        if !has_dll && has_active_txt && has_png {
+            if let Some(skin_cat) = profile.categories.iter().find(|c| c.id == "Skins") {
+                *category_scores.entry(skin_cat.id.clone()).or_insert(0.0) += 100.0;
+                let base = skin_cat.target_dir.trim_matches('/');
+                for (norm, filename) in entries {
+                    let norm_l = norm.to_ascii_lowercase();
+                    let rel = if let Some(pos) = norm_l.find("customizer/") {
+                        &norm[pos + "customizer/".len()..]
+                    } else {
+                        norm.as_str()
+                    };
+                    let target = if base.is_empty() {
+                        rel.to_string()
+                    } else {
+                        format!("{base}/{rel}")
+                    };
+                    file_mappings.push(FileMapping {
+                        internal_path: norm.clone(),
+                        target_relative_path: target,
+                        file_name: filename.clone(),
+                    });
+                }
+                return;
+            }
+        }
+
+        let plugin_cat = profile
+            .categories
+            .iter()
+            .find(|c| c.id == "Mods")
+            .or_else(|| profile.categories.first())
+            .cloned();
+        let Some(c) = plugin_cat else {
+            return;
+        };
+        let dir_clean = c.target_dir.trim_matches('/');
+        let dir_low = dir_clean.to_ascii_lowercase();
+
+        for (norm, filename) in entries {
+            if Self::is_unity_package_metadata_file(filename) {
+                continue;
+            }
+            let norm_l = norm.to_ascii_lowercase();
+            *category_scores.entry(c.id.clone()).or_insert(0.0) += 10.0;
+            let target = if dir_clean.is_empty() {
+                norm.clone()
+            } else if let Some(pos) = norm_l.find("bepinex/plugins/") {
+                let tail = &norm[pos + "bepinex/plugins/".len()..];
+                format!("{dir_clean}/{tail}")
+            } else if let Some(pos) = norm_l.find(&format!("{dir_low}/")) {
+                let tail = &norm[pos + dir_low.len() + 1..];
+                format!("{dir_clean}/{tail}")
+            } else {
+                format!("{dir_clean}/{norm}")
+            };
+            file_mappings.push(FileMapping {
+                internal_path: norm.clone(),
+                target_relative_path: target,
+                file_name: filename.clone(),
+            });
+        }
+    }
+
     fn analyze_generic_entries(
         entries: &[(String, String)],
         profile: &GameProfile,
@@ -1382,5 +1615,23 @@ mod tests {
         );
         assert_eq!(variants.variants.len(), 2);
         assert!(variants.components.is_empty());
+    }
+
+    #[test]
+    fn analyze_entries_ignores_bare_directory_entries_without_trailing_slash() {
+        let profile = stellar_blade_profile();
+        let proposal = ModDetector::analyze_entries(
+            &[
+                "SrPoolStrange Eve Viessa Hot Springs".into(),
+                "SrPoolStrange Eve Viessa Hot Springs/mod_P.pak".into(),
+            ],
+            &profile,
+            "/tmp/Viessa.rar",
+        );
+        assert_eq!(proposal.file_mappings.len(), 1);
+        assert_eq!(
+            proposal.file_mappings[0].internal_path,
+            "SrPoolStrange Eve Viessa Hot Springs/mod_P.pak"
+        );
     }
 }

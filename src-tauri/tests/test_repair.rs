@@ -216,11 +216,13 @@ fn repair_preserves_variant_paths_inside_archive_wrappers() {
             id: "red".into(),
             name: "Red".into(),
             files: vec!["pl000d.dtt".into()],
+            ..Default::default()
         },
         tauri_app_lib::engine::catalog::ModVariant {
             id: "blue".into(),
             name: "Blue".into(),
             files: vec!["pl000d.dtt".into()],
+            ..Default::default()
         },
     ];
     source_zip(

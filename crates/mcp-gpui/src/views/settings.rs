@@ -114,7 +114,10 @@ impl ModControlerApp {
                     self.load_reshade_status(window, cx);
                 }
             }
-            SettingsTab::Nexus | SettingsTab::Themes => {}
+            SettingsTab::Nexus => {
+                self.refresh_nexus_cache_size(cx);
+            }
+            SettingsTab::Themes => {}
         }
     }
 
@@ -209,6 +212,106 @@ impl ModControlerApp {
                     Ok(path) => app.notify_user("info", format!("Carpeta de datos: {path}"), window, cx),
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_recipes_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.open_recipes_folder_sync() })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(path) => app.notify_user(
+                    "info",
+                    format!("Carpeta de recetas (TOML/JSON): {path}"),
+                    window,
+                    cx,
+                ),
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_recipes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.reload_recipes_sync() })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok((count, diagnostics)) => {
+                    if diagnostics.is_empty() {
+                        app.notify_user(
+                            "success",
+                            format!("Recetas recargadas ({count} perfiles activos)."),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        app.notify_user(
+                            "error",
+                            format!(
+                                "Recetas recargadas con advertencias: {}",
+                                diagnostics.join(" | ")
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                    app.reload_games_and_refresh(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_remote_recipes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        let rt = self.runtime.clone();
+        self.active_operation = Some("Sincronizando recetas desde GitHub...".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { rt.block_on(async move { core.sync_remote_recipes(None).await }) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.active_operation = None;
+                match res {
+                    Ok(report) => {
+                        let level = if !report.errors.is_empty() {
+                            "warning"
+                        } else {
+                            "success"
+                        };
+                        let err_suffix = if report.errors.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · Errores: {}", report.errors.join(", "))
+                        };
+                        app.push_toast_rich(
+                            level,
+                            Some("Recetas sincronizadas".into()),
+                            format!(
+                                "{} recetas descargadas, {} omitidas.{err_suffix}",
+                                report.synced, report.skipped
+                            ),
+                            None,
+                            window,
+                            cx,
+                        );
+                        app.reload_games_and_refresh(window, cx);
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -458,6 +561,37 @@ impl ModControlerApp {
                                             );
                                             menu = menu.separator();
                                             let e = tools_entity.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Abrir carpeta de recetas (TOML/JSON)")
+                                                    .icon(Icon::new(IconName::FolderCog))
+                                                    .on_click(move |_, window, cx| {
+                                                        e.update(cx, |app, cx| {
+                                                            app.open_recipes_folder(window, cx);
+                                                        });
+                                                    }),
+                                            );
+                                            let e = tools_entity.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Recargar recetas sin reiniciar")
+                                                    .icon(Icon::new(IconName::RefreshCw))
+                                                    .on_click(move |_, window, cx| {
+                                                        e.update(cx, |app, cx| {
+                                                            app.reload_recipes(window, cx);
+                                                        });
+                                                    }),
+                                            );
+                                            let e = tools_entity.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Sincronizar recetas (GitHub)")
+                                                    .icon(Icon::new(IconName::HardDriveDownload))
+                                                    .on_click(move |_, window, cx| {
+                                                        e.update(cx, |app, cx| {
+                                                            app.sync_remote_recipes(window, cx);
+                                                        });
+                                                    }),
+                                            );
+                                            menu = menu.separator();
+                                            let e = tools_entity.clone();
                                             menu.item(
                                                 PopupMenuItem::new("Abrir carpeta de datos")
                                                     .icon(Icon::new(IconName::ExternalLink))
@@ -511,6 +645,57 @@ impl ModControlerApp {
                                                 })),
                                         ),
                                 ),
+                        )
+                        .when_some(
+                            game.recipe
+                                .as_ref()
+                                .and_then(|r| r.check_mod_loader(std::path::Path::new(&game.game_path))),
+                            |this_div, loader| {
+                                let status_text = if loader.installed {
+                                    format!("Loader detectado: {}", loader.name)
+                                } else if loader.required {
+                                    format!("Falta loader requerido: {}", loader.name)
+                                } else {
+                                    format!("Loader no detectado: {}", loader.name)
+                                };
+                                let hint_text = loader.launch_hint_linux.clone().unwrap_or_default();
+                                this_div.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(6.0))
+                                        .bg(theme.colors.background)
+                                        .border_1()
+                                        .border_color(theme.colors.border)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Icon::new(if loader.installed {
+                                                        IconName::CircleCheck
+                                                    } else {
+                                                        IconName::TriangleAlert
+                                                    })
+                                                    .small(),
+                                                )
+                                                .child(div().text_xs().child(status_text)),
+                                        )
+                                        .when(!hint_text.is_empty() && cfg!(target_os = "linux"), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.colors.muted_foreground)
+                                                    .child(format!("Steam: {hint_text}")),
+                                            )
+                                        }),
+                                )
+                            },
                         ),
                 )
                 .child(
@@ -1415,6 +1600,240 @@ impl ModControlerApp {
                             })),
                     ),
             )
+            .child({
+                let cache_bytes = self.nexus_cache_bytes;
+                let cache_label = if cache_bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", cache_bytes as f64 / (1024.0 * 1024.0))
+                } else if cache_bytes >= 1024 {
+                    format!("{:.0} KB", cache_bytes as f64 / 1024.0)
+                } else {
+                    format!("{cache_bytes} B")
+                };
+                let fit_label = match self.cover_fit_mode.as_str() {
+                    "cover" => "Centrado",
+                    "contain" => "Ajustar completa",
+                    _ => "Superior (retratos)",
+                };
+                let fit_mode_curr = self.cover_fit_mode.clone();
+                let fit_entity = cx.entity().clone();
+                div()
+                    .p_4()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(self.palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .child("Paquetes, portadas y caché de Nexus"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Agrupar archivos del mismo mod en un paquete"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Los archivos MAIN/OPTIONAL de un mismo mod se guardan en una sola tarjeta con partes activables."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-nexus-group")
+                                    .checked(self.nexus_group_by_mod_id)
+                                    .on_click(cx.listener(|this, next, _, cx| {
+                                        this.set_nexus_group_by_mod_id(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Guardar galería de la descripción al instalar"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Guarda hasta 5 capturas adicionales incrustadas en la ficha del mod."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-nexus-gallery")
+                                    .checked(self.nexus_save_gallery)
+                                    .on_click(cx.listener(|this, next, _, cx| {
+                                        this.set_nexus_save_gallery(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Borrar archivo comprimido tras instalar"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Elimina automáticamente los .zip/.7z de caché después de extraerlos."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-nexus-autoclean")
+                                    .checked(self.nexus_auto_clean_downloads)
+                                    .on_click(cx.listener(|this, next, _, cx| {
+                                        this.set_nexus_auto_clean_downloads(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Difuminar portadas +18 en la biblioteca"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Aplica desenfoque en mods marcados como contenido adulto hasta que pulses Mostrar."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-blur-nsfw")
+                                    .checked(self.blur_nsfw_covers)
+                                    .on_click(cx.listener(|this, next, _, cx| {
+                                        this.set_blur_nsfw_covers(*next, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Encuadre de portadas"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child("Superior prioriza rostros en retratos verticales sin recortarlos."),
+                                    ),
+                            )
+                            .child(
+                                Button::new("settings-cover-fit")
+                                    .small()
+                                    .outline()
+                                    .label(fit_label)
+                                    .dropdown_caret(true)
+                                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                                        for (mode_id, mode_lbl) in [
+                                            ("cover_top", "Superior (retratos)"),
+                                            ("cover", "Centrado"),
+                                            ("contain", "Ajustar completa"),
+                                        ] {
+                                            let e = fit_entity.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(mode_lbl)
+                                                    .checked(fit_mode_curr == mode_id)
+                                                    .on_click(move |_, _, cx| {
+                                                        e.update(cx, |app, cx| {
+                                                            app.set_cover_fit_mode(mode_id, cx);
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Caché de descargas y miniaturas"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child(format!("Uso actual: {cache_label}")),
+                                    ),
+                            )
+                            .child(
+                                Button::new("settings-clear-nexus-cache")
+                                    .small()
+                                    .outline()
+                                    .disabled(cache_bytes == 0)
+                                    .icon(IconName::Trash)
+                                    .label(format!("Limpiar caché ({cache_label})"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_nexus_cache(window, cx);
+                                    })),
+                            ),
+                    )
+            })
             .when_some(active_game, |this, game| {
                 this.child(
                     div()

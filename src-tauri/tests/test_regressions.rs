@@ -55,6 +55,7 @@ fn mixed_pack_routes_outfit_and_weapon_to_separate_directories() {
         category: "Weapon".into(),
         files: vec!["wp0000.dat".into()],
         is_active: true,
+        ..Default::default()
     }];
     let mut catalog = GameCatalog::default();
     catalog.add_or_update(pack);
@@ -113,11 +114,13 @@ fn selected_variant_is_the_only_variant_deployed_and_can_be_switched() {
             id: "a".into(),
             name: "Option A".into(),
             files: vec!["pl000d.dat".into()],
+            ..Default::default()
         },
         ModVariant {
             id: "b".into(),
             name: "Option B".into(),
             files: vec!["pl000d.dat".into()],
+            ..Default::default()
         },
     ];
     pack.active_variant_id = Some("a".into());

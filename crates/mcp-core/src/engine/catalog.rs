@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ModComponent {
     pub id: String,
     pub name: String,
@@ -12,9 +12,32 @@ pub struct ModComponent {
     pub is_active: bool,
     #[serde(default)]
     pub preview_image: Option<String>,
+    #[serde(default)]
+    pub source_subdir: Option<String>,
+    #[serde(default)]
+    pub nexus_file_id: Option<u64>,
+    #[serde(default)]
+    pub nexus_version: Option<String>,
+    #[serde(default)]
+    pub nexus_category: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+impl ModComponent {
+    /// Returns the path relative to the game target directory, stripping `source_subdir/` if set.
+    pub fn deploy_relative_path<'a>(&self, rel: &'a str) -> &'a str {
+        if let Some(ref sub) = self.source_subdir {
+            let trimmed = sub.trim_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                if let Some(rest) = rel.strip_prefix(trimmed) {
+                    return rest.trim_start_matches(['/', '\\']);
+                }
+            }
+        }
+        rel
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ModVariant {
     pub id: String,
     pub name: String,
@@ -52,6 +75,8 @@ pub struct ModItem {
     #[serde(default)]
     pub preview_hidden: bool,
     #[serde(default)]
+    pub preview_is_custom: bool,
+    #[serde(default)]
     pub preview_revision: u64,
     #[serde(default)]
     pub nexus_game_domain: Option<String>,
@@ -67,6 +92,8 @@ pub struct ModItem {
     pub nexus_author: Option<String>,
     #[serde(default)]
     pub nexus_summary: Option<String>,
+    #[serde(default)]
+    pub nexus_adult_content: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -241,7 +268,8 @@ impl GameCatalog {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_lowercase();
-            let priority = if name == "preview.png" {
+            let priority = if matches!(name.as_str(), "preview.png" | "preview.jpg" | "preview.webp")
+            {
                 0
             } else if name.starts_with("preview.") {
                 1
@@ -265,7 +293,20 @@ impl GameCatalog {
     }
 
     pub fn detect_preview_image(mod_dir: &Path) -> Option<String> {
-        Self::detect_preview_images(mod_dir).into_iter().next()
+        Self::detect_preview_images(mod_dir)
+            .into_iter()
+            .find(|path| {
+                let stem = Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                stem == "preview"
+                    || stem == "cover"
+                    || stem == "thumbnail"
+                    || stem.starts_with("screenshot")
+                    || stem.starts_with("gallery_")
+            })
     }
 
     pub fn save(&self, catalog_path: &Path) -> Result<(), std::io::Error> {
@@ -309,6 +350,8 @@ impl GameCatalog {
             if entry.file_type().is_file() {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 if name.starts_with("preview.")
+                    || name.starts_with("preview_")
+                    || name.starts_with("gallery_")
                     || name.ends_with(".orig")
                     || name.ends_with(".bak")
                     || name.ends_with(".backup")
@@ -421,12 +464,14 @@ impl GameCatalog {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
-        let explicit_name = format!("preview_{safe_id}.png").to_lowercase();
-        if let Some(found) = all_images
-            .iter()
-            .find(|img| img.to_lowercase().ends_with(&explicit_name))
-        {
-            return Some(found.clone());
+        for ext in ["jpg", "png", "webp"] {
+            let explicit_name = format!("preview_{safe_id}.{ext}").to_lowercase();
+            if let Some(found) = all_images
+                .iter()
+                .find(|img| img.to_lowercase().ends_with(&explicit_name))
+            {
+                return Some(found.clone());
+            }
         }
         let folder_prefixes: Vec<String> = files
             .iter()

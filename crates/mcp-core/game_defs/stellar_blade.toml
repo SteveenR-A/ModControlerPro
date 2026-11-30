@@ -25,6 +25,9 @@ safe_reset_targets = [
   "SB/Binaries/Win64/reshade-shaders/**",
   "SB/Binaries/Win64/Mods/*",
   "SB/Binaries/Win64/Mods/**",
+  "SB/Binaries/Win64/dwmapi.dll",
+  "SB/Binaries/Win64/ue4ss/*",
+  "SB/Binaries/Win64/ue4ss/**",
 ]
 
 [[categories]]
@@ -58,3 +61,180 @@ target_dir = "SB/Binaries/Win64"
 file_patterns = ["*.ini", "*.fx", "*.fxh", "dxgi.dll"]
 primary_file = "ReShade.ini"
 slot_based = true
+
+[recipe]
+schema_version = 1
+ignore_files = [
+  "README.md",
+  "README.txt",
+  "CHANGELOG.txt",
+  "LICENSE.txt",
+  "*.png",
+  "*.jpg",
+  "*.jpeg",
+  "*.webp",
+  "*.bmp",
+  "*.gif",
+]
+
+[recipe.mod_loader]
+name = "UE4SS (opcional, requerido para CNS/Lua)"
+required = false
+verify_files = ["SB/Binaries/Win64/dwmapi.dll"]
+launch_hint_linux = "WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%"
+
+[[recipe.install_rules]]
+match = "**/*.fx"
+dest = "SB/Binaries/Win64/reshade-shaders/Shaders/{filename}"
+category = "ReShade"
+
+[[recipe.install_rules]]
+match = "**/*.fxh"
+dest = "SB/Binaries/Win64/reshade-shaders/Shaders/{filename}"
+category = "ReShade"
+
+[[recipe.install_rules]]
+match = "ReShade.ini"
+dest = "SB/Binaries/Win64/{filename}"
+category = "ReShade"
+backup_existing = true
+conflict_policy = "overwrite_slot"
+
+[[recipe.install_rules]]
+match = "**/*.ini"
+dest = "SB/Binaries/Win64/{filename}"
+category = "ReShade"
+when_archive_has = ["*.fx"]
+backup_existing = true
+conflict_policy = "overwrite_slot"
+
+[[recipe.install_rules]]
+match = "**/*.ini"
+dest = "SB/Binaries/Win64/{filename}"
+category = "ReShade"
+when_archive_has = ["*.fxh"]
+backup_existing = true
+conflict_policy = "overwrite_slot"
+
+[[recipe.install_rules]]
+match = "**/*.ini"
+dest = "SB/Binaries/Win64/{filename}"
+category = "ReShade"
+when_archive_has = ["ReShade.ini"]
+backup_existing = true
+conflict_policy = "overwrite_slot"
+
+[[recipe.install_rules]]
+match = "**/LogicMods/**/*.pak"
+dest = "SB/Content/Paks/LogicMods/{relpath}"
+category = "LogicMods"
+strip_prefixes = ["SB/Content/Paks/LogicMods/", "Content/Paks/LogicMods/", "LogicMods/"]
+
+[[recipe.install_rules]]
+match = "**/LogicMods/**/*.ucas"
+dest = "SB/Content/Paks/LogicMods/{relpath}"
+category = "LogicMods"
+strip_prefixes = ["SB/Content/Paks/LogicMods/", "Content/Paks/LogicMods/", "LogicMods/"]
+
+[[recipe.install_rules]]
+match = "**/LogicMods/**/*.utoc"
+dest = "SB/Content/Paks/LogicMods/{relpath}"
+category = "LogicMods"
+strip_prefixes = ["SB/Content/Paks/LogicMods/", "Content/Paks/LogicMods/", "LogicMods/"]
+
+[[recipe.install_rules]]
+match = "**/LogicMods/**/*.sig"
+dest = "SB/Content/Paks/LogicMods/{relpath}"
+category = "LogicMods"
+strip_prefixes = ["SB/Content/Paks/LogicMods/", "Content/Paks/LogicMods/", "LogicMods/"]
+
+[[recipe.install_rules]]
+match = "**/UE4SS-settings.ini"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+conflict_policy = "keep_existing"
+
+[[recipe.install_rules]]
+match = "**/ue4ss/**"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/Scripts/**"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/*.lua"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/dwmapi.dll"
+dest = "SB/Binaries/Win64/{filename}"
+category = "UE4SS"
+
+[[recipe.install_rules]]
+match = "**/*.dll"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/*.asi"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/UE4SS*.ini"
+dest = "SB/Binaries/Win64/{relpath}"
+category = "UE4SS"
+strip_prefixes = ["SB/Binaries/Win64/", "Binaries/Win64/"]
+
+[[recipe.install_rules]]
+match = "**/*.pak"
+dest = "SB/Content/Paks/~mods/{relpath}"
+category = "Paks"
+strip_prefixes = ["SB/Content/Paks/~mods/", "Content/Paks/~mods/", "Paks/~mods/", "~mods/"]
+
+[[recipe.install_rules]]
+match = "**/*.ucas"
+dest = "SB/Content/Paks/~mods/{relpath}"
+category = "Paks"
+strip_prefixes = ["SB/Content/Paks/~mods/", "Content/Paks/~mods/", "Paks/~mods/", "~mods/"]
+
+[[recipe.install_rules]]
+match = "**/*.utoc"
+dest = "SB/Content/Paks/~mods/{relpath}"
+category = "Paks"
+strip_prefixes = ["SB/Content/Paks/~mods/", "Content/Paks/~mods/", "Paks/~mods/", "~mods/"]
+
+[[recipe.install_rules]]
+match = "**/*.sig"
+dest = "SB/Content/Paks/~mods/{relpath}"
+category = "Paks"
+strip_prefixes = ["SB/Content/Paks/~mods/", "Content/Paks/~mods/", "Paks/~mods/", "~mods/"]
+
+[[recipe.install_rules]]
+match = "**/*.json"
+dest = "SB/Content/Paks/~mods/{relpath}"
+category = "Paks"
+strip_prefixes = ["SB/Content/Paks/~mods/", "Content/Paks/~mods/", "Paks/~mods/", "~mods/"]
+
+[[recipe.dependencies]]
+name = "UE4SS"
+when_mod_name_matches = "*CNS*"
+verify_game_file = "SB/Binaries/Win64/dwmapi.dll"
+url = "https://github.com/UE4SS-RE/RE-UE4SS/releases"
+note = "Necesario para trajes CNS y scripts Lua (en Steam usa WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%)"
+
+[[recipe.dependencies]]
+name = "Custom Nanosuit System (CNS)"
+nexus_domain = "stellarblade"
+when_mod_name_matches = "*CNS*"
+note = "Framework necesario para mods marcados como CNS"

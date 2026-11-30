@@ -1,6 +1,7 @@
 use super::{
     catalog::{GameCatalog, ModItem},
     profiles::GameProfile,
+    recipes::ConflictPolicy,
     storage::{
         atomic_copy, atomic_deploy, atomic_write, checked_join, checked_join_case_insensitive,
         glob_matches, relative_path,
@@ -45,7 +46,19 @@ struct Deployment {
     original: Option<String>,
 }
 type Deployments = BTreeMap<String, Deployment>;
-type Changes = BTreeMap<String, Option<PathBuf>>;
+#[derive(Debug, Clone)]
+struct PlannedFile {
+    source: PathBuf,
+    backup_existing: bool,
+    conflict_policy: ConflictPolicy,
+    executable: bool,
+}
+#[derive(Debug, Clone)]
+struct ChangeEntry {
+    source: PathBuf,
+    executable: bool,
+}
+type Changes = BTreeMap<String, Option<ChangeEntry>>;
 pub struct ModInstaller;
 
 impl ModInstaller {
@@ -82,14 +95,24 @@ impl ModInstaller {
             .iter()
             .any(|c| c.id == category && c.slot_based);
         let mut files = Vec::new();
-        for (relative, source) in &plan {
+        for (relative, planned) in &plan {
+            let source = &planned.source;
             let (target, _) =
                 checked_join_case_insensitive(&profile.get_active_game_dir(), relative)?;
             let (action, detail) = if let Some(old) = deployments.get(relative) {
-                if old.category != category || (!slot && old.mod_name != name) {
+                if old.category != category
+                    || (!slot
+                        && planned.conflict_policy != ConflictPolicy::OverwriteSlot
+                        && old.mod_name != name)
+                {
                     (
                         "blocked",
                         format!("Pertenece a {}. Desactívalo primero.", old.mod_name),
+                    )
+                } else if planned.conflict_policy == ConflictPolicy::KeepExisting {
+                    (
+                        "skip",
+                        "Se conservará el archivo existente según la receta.".into(),
                     )
                 } else if target.is_file() && Self::hash_with_cache(&target, cache)? != old.hash {
                     (
@@ -103,23 +126,32 @@ impl ModInstaller {
                     )
                 }
             } else if target.is_file() {
-                let same = Self::hash_with_cache(&target, cache)? == Self::hash_with_cache(source, cache)?;
-                let config = target
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
-                    || category == "Config";
-                if (!same || !Self::temporary_target(relative)) && !config {
+                if planned.conflict_policy == ConflictPolicy::KeepExisting {
                     (
-                        "blocked",
-                        "Archivo externo sin propiedad registrada; se conservará.".into(),
-                    )
-                } else if config {
-                    (
-                        "backup",
-                        "Se respaldará la configuración existente antes de reemplazarla.".into(),
+                        "skip",
+                        "Se conservará el archivo existente según la receta.".into(),
                     )
                 } else {
-                    ("adopt", "El archivo existente coincide con el mod.".into())
+                    let same = Self::hash_with_cache(&target, cache)?
+                        == Self::hash_with_cache(source, cache)?;
+                    let config = planned.backup_existing
+                        || target
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
+                        || category == "Config";
+                    if (!same || !Self::temporary_target(relative)) && !config {
+                        (
+                            "blocked",
+                            "Archivo externo sin propiedad registrada; se conservará.".into(),
+                        )
+                    } else if config {
+                        (
+                            "backup",
+                            "Se respaldará la configuración existente antes de reemplazarla.".into(),
+                        )
+                    } else {
+                        ("adopt", "El archivo existente coincide con el mod.".into())
+                    }
                 }
             } else {
                 ("create", "Se creará un archivo del mod.".into())
@@ -209,7 +241,8 @@ impl ModInstaller {
 
     pub fn register_adopted(profile: &GameProfile, item: &ModItem) -> Result<(), AppError> {
         let mut deployments = Self::load_deployments(profile)?;
-        for (relative, source) in Self::plan(profile, item)? {
+        for (relative, planned) in Self::plan(profile, item)? {
+            let source = planned.source;
             let (target, _) =
                 checked_join_case_insensitive(&profile.get_active_game_dir(), &relative)?;
             if !Self::allowed_reset(profile, &relative) || !target.is_file() {
@@ -326,6 +359,11 @@ impl ModInstaller {
                     .filter(|(_, d)| d.category == item.category && d.mod_name == item.name)
                     .collect();
                 if owned.is_empty() {
+                    if !item.is_active {
+                        for component in &mut item.components {
+                            component.is_active = false;
+                        }
+                    }
                     continue;
                 }
                 let matching = |r: &str, d: &Deployment| {
@@ -335,16 +373,30 @@ impl ModInstaller {
                         .is_some_and(|h| h == d.hash)
                 };
                 item.is_active = owned.iter().all(|(r, d)| matching(r, d));
+                let mod_root = Path::new(&item.path);
                 for component in &mut item.components {
                     let files: Vec<_> = owned
                         .iter()
-                        .filter(|(r, _)| {
+                        .filter(|(r, d)| {
                             let r_low = r.replace('\\', "/").to_lowercase();
                             component.files.iter().any(|f| {
-                                let f_low = f.replace('\\', "/").to_lowercase();
-                                r_low == f_low
-                                    || r_low.ends_with(&format!("/{f_low}"))
-                                    || Path::new(f).file_name() == Path::new(r).file_name()
+                                let f_norm = f.replace('\\', "/");
+                                let deploy_f = component.deploy_relative_path(&f_norm).to_lowercase();
+                                let path_matches = r_low == deploy_f
+                                    || r_low.ends_with(&format!("/{deploy_f}"))
+                                    || (component.source_subdir.is_none()
+                                        && Path::new(f).file_name() == Path::new(r).file_name());
+                                if !path_matches {
+                                    return false;
+                                }
+                                if component.source_subdir.is_some() {
+                                    if let Ok(src) = checked_join(mod_root, &f_norm) {
+                                        if let Some(src_hash) = cache.get_hash(&src) {
+                                            return src_hash == d.hash;
+                                        }
+                                    }
+                                }
+                                true
                             })
                         })
                         .collect();
@@ -478,11 +530,116 @@ impl ModInstaller {
             || relative.starts_with("data/wp/")
             || relative.starts_with("data/chr/")
             || relative.starts_with("sk_res/inject/textures/")
+            || relative.starts_with("bepinex/")
             || relative.ends_with(".tpf")
             || relative.ends_with(".def")
             || relative
                 .split('/')
                 .any(|part| part == "mods" || part == "~mods" || part == "mod" || part == "logicmods")
+    }
+
+    fn is_unity_package_metadata_file(name: &str) -> bool {
+        let low = name.to_ascii_lowercase();
+        matches!(
+            low.as_str(),
+            "readme.md"
+                | "readme.txt"
+                | "readme"
+                | "changelog.md"
+                | "changelog.txt"
+                | "license"
+                | "license.txt"
+                | "license.md"
+                | "sha256sums"
+                | "manifest.json"
+                | "icon.png"
+        )
+    }
+
+    fn sanitize_single_dir_name(name: &str) -> String {
+        let cleaned: String = name
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                _ => c,
+            })
+            .collect();
+        let trimmed = cleaned.trim().trim_matches('.');
+        if trimmed.is_empty() {
+            "Mod".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn is_bepinex_framework_file_name(name: &str) -> bool {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "winhttp.dll"
+                | "doorstop_config.ini"
+                | ".doorstop_version"
+                | "libdoorstop.so"
+                | "run_bepinex.sh"
+                | "bepinex.preloader.dll"
+        )
+    }
+
+    fn unity_bepinex_framework_target(deploy_rel: &str, name: &str) -> Option<String> {
+        let rel_low = deploy_rel.to_ascii_lowercase();
+        let name_low = name.to_ascii_lowercase();
+        if rel_low.starts_with("bepinex/") || rel_low.starts_with("doorstop_libs/") {
+            return Some(deploy_rel.to_string());
+        }
+        if matches!(
+            name_low.as_str(),
+            "winhttp.dll"
+                | "doorstop_config.ini"
+                | ".doorstop_version"
+                | "libdoorstop.so"
+                | "run_bepinex.sh"
+        ) {
+            return Some(name.to_string());
+        }
+        if name_low.starts_with("bepinex.")
+            || name_low.starts_with("0harmony")
+            || name_low.starts_with("harmonyx")
+            || name_low.starts_with("mono.")
+            || name_low.starts_with("monomod.")
+        {
+            return Some(format!("BepInEx/core/{name}"));
+        }
+        if name_low.starts_with("configurationmanager") {
+            return Some(format!("BepInEx/plugins/ConfigurationManager/{name}"));
+        }
+        if Self::is_unity_package_metadata_file(name) {
+            return None;
+        }
+        Some(name.to_string())
+    }
+
+    fn matches_any_variant_dir(rel: &str, item: &ModItem) -> bool {
+        if item.variants.is_empty() {
+            return false;
+        }
+        let rel_low = rel.to_ascii_lowercase();
+        if item
+            .variants
+            .iter()
+            .any(|v| rel_low.starts_with(&format!("{}/", v.name.to_ascii_lowercase())))
+        {
+            return true;
+        }
+        item.components.iter().any(|c| {
+            c.source_subdir.as_deref().is_some_and(|sub| {
+                let trimmed = sub.trim_matches(['/', '\\']).to_ascii_lowercase();
+                !trimmed.is_empty()
+                    && rel_low.strip_prefix(&format!("{trimmed}/")).is_some_and(|tail| {
+                        item.variants
+                            .iter()
+                            .any(|v| tail.starts_with(&format!("{}/", v.name.to_ascii_lowercase())))
+                    })
+            })
+        })
     }
 
     /// Variants overlay common files; unselected variant directories are never deployed.
@@ -519,71 +676,92 @@ impl ModInstaller {
             {
                 continue;
             }
-            if item.preview_images.iter().any(|img| {
-                let img_norm = img.replace('\\', "/");
-                img_norm == rel || img_norm.ends_with(&format!("/{rel}"))
-            }) {
-                continue;
-            }
-            if item
-                .variants
-                .iter()
-                .any(|v| rel.starts_with(&format!("{}/", v.name)))
-            {
-                continue;
-            }
-            if !item.files.is_empty()
-                && !item.files.iter().any(|f| {
+            let is_listed_mod_file = !item.files.is_empty()
+                && item.files.iter().any(|f| {
                     f.replace('\\', "/") == rel
                         || Path::new(f).file_name() == Some(entry.file_name())
+                });
+            if !is_listed_mod_file
+                && item.preview_images.iter().any(|img| {
+                    let img_norm = img.replace('\\', "/");
+                    img_norm == rel || img_norm.ends_with(&format!("/{rel}"))
                 })
             {
+                continue;
+            }
+            if Self::matches_any_variant_dir(&rel, item) {
+                continue;
+            }
+            if !item.files.is_empty() && !is_listed_mod_file {
                 continue;
             }
             checked_join(root, &rel)?;
             files.insert(rel, entry.path().to_path_buf());
         }
         if let Some(variant) = selected {
-            let variant_root = checked_join(root, &variant.name)?;
-            if !variant_root.is_dir() {
+            let direct_root = checked_join(root, &variant.name)?;
+            let mut variant_roots: Vec<(Option<String>, PathBuf)> = Vec::new();
+            if direct_root.is_dir() {
+                variant_roots.push((None, direct_root));
+            } else {
+                for comp in &item.components {
+                    let Some(sub) = comp.source_subdir.as_deref() else {
+                        continue;
+                    };
+                    let trimmed = sub.trim_matches(['/', '\\']);
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let candidate = checked_join(root, &format!("{trimmed}/{}", variant.name))?;
+                    if candidate.is_dir() {
+                        variant_roots.push((Some(trimmed.to_string()), candidate));
+                    }
+                }
+            }
+            if variant_roots.is_empty() {
                 return Err(AppError::NotFound(format!(
                     "Faltan los archivos de la variante {}. Reimporta el mod.",
                     variant.name
                 )));
             }
-            for entry in walkdir::WalkDir::new(&variant_root).into_iter() {
-                let entry = entry.map_err(|e| AppError::Custom(e.to_string()))?;
-                if entry.file_type().is_file() {
-                    let rel = entry
-                        .path()
-                        .strip_prefix(&variant_root)
-                        .map_err(|e| AppError::Custom(e.to_string()))?
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    checked_join(&variant_root, &rel)?;
-                    files.insert(rel, entry.path().to_path_buf());
+            for (comp_prefix, variant_root) in variant_roots {
+                for entry in walkdir::WalkDir::new(&variant_root).into_iter() {
+                    let entry = entry.map_err(|e| AppError::Custom(e.to_string()))?;
+                    if entry.file_type().is_file() {
+                        let rel = entry
+                            .path()
+                            .strip_prefix(&variant_root)
+                            .map_err(|e| AppError::Custom(e.to_string()))?
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        checked_join(&variant_root, &rel)?;
+                        let map_key = match &comp_prefix {
+                            Some(prefix) => format!("{prefix}/{rel}"),
+                            None => rel,
+                        };
+                        files.insert(map_key, entry.path().to_path_buf());
+                    }
                 }
             }
         }
         Ok(files)
     }
 
-    fn plan(profile: &GameProfile, item: &ModItem) -> Result<BTreeMap<String, PathBuf>, AppError> {
-        let mut plan = BTreeMap::new();
-        for (relative, source) in Self::source_files(item)? {
-            let name = source.file_name().unwrap_or_default().to_string_lossy();
+    fn plan(
+        profile: &GameProfile,
+        item: &ModItem,
+    ) -> Result<BTreeMap<String, PlannedFile>, AppError> {
+        let mut plan: BTreeMap<String, PlannedFile> = BTreeMap::new();
+        let source_map = Self::source_files(item)?;
+        let active_recipe = profile
+            .recipe
+            .as_ref()
+            .filter(|r| !r.install_rules.is_empty() && r.is_supported_schema());
+
+        let mut candidates = Vec::new();
+        for (relative, source) in source_map {
+            let name = source.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let rel_norm = relative.replace('\\', "/");
-            if matches!(profile.engine, super::profiles::GameEngineKind::Unreal) {
-                let name_low = name.to_lowercase();
-                if name_low.ends_with(".png")
-                    || name_low.ends_with(".jpg")
-                    || name_low.ends_with(".jpeg")
-                    || name_low.ends_with(".webp")
-                    || name_low.ends_with(".bmp")
-                {
-                    continue;
-                }
-            }
             let component = item
                 .components
                 .iter()
@@ -593,40 +771,155 @@ impl ModInstaller {
                         .any(|f| f.replace('\\', "/").eq_ignore_ascii_case(&rel_norm))
                 })
                 .or_else(|| {
+                    let rel_low = rel_norm.to_lowercase();
                     item.components.iter().find(|c| {
-                        c.files
-                            .iter()
-                            .any(|f| Path::new(f).file_name() == source.file_name())
+                        c.source_subdir.as_deref().is_some_and(|sub| {
+                            let trimmed = sub.trim_matches(['/', '\\']).to_lowercase();
+                            !trimmed.is_empty() && rel_low.starts_with(&format!("{trimmed}/"))
+                        })
+                    })
+                })
+                .or_else(|| {
+                    item.components.iter().find(|c| {
+                        c.source_subdir.is_none()
+                            && c.files
+                                .iter()
+                                .any(|f| Path::new(f).file_name() == source.file_name())
                     })
                 });
             if component.is_some_and(|c| !c.is_active) {
                 continue;
             }
+            let deploy_rel = component
+                .map(|c| c.deploy_relative_path(&rel_norm).to_string())
+                .unwrap_or(rel_norm);
             let category = component
                 .map(|c| c.category.as_str())
-                .unwrap_or(&item.category);
+                .unwrap_or(&item.category)
+                .to_string();
             let cat = profile
                 .categories
                 .iter()
                 .find(|c| c.id == category)
                 .ok_or_else(|| AppError::Custom(format!("Categoría inválida: {category}")))?;
-            let shader_asset =
-                category == "ReShade" && relative.to_lowercase().starts_with("reshade-shaders/");
-            if !shader_asset
-                && !cat
-                    .file_patterns
+            candidates.push((deploy_rel, name, category, cat.clone(), source));
+        }
+
+        let archive_entries: Vec<(String, String)> = candidates
+            .iter()
+            .map(|(rel, name, _, _, _)| (rel.clone(), name.clone()))
+            .collect();
+
+        let is_unity = matches!(profile.engine, super::profiles::GameEngineKind::Unity);
+        let unity_is_bepinex_framework = is_unity
+            && (item.category == "BepInEx"
+                || candidates.iter().any(|(rel, name, _, _, _)| {
+                    Self::is_bepinex_framework_file_name(name)
+                        || rel.to_ascii_lowercase().contains("bepinex/core/")
+                }));
+        let unity_is_customizer_skin = is_unity
+            && !unity_is_bepinex_framework
+            && (item.category == "Skins"
+                || (!candidates
                     .iter()
-                    .any(|p| glob_matches(p, &relative) || glob_matches(p, &name))
-            {
-                continue;
-            }
-            let target = if category == "Texture" {
-                format!("{}/{}/{}", cat.target_dir, item.name, relative)
-            } else if category == "ReShade" && name.to_lowercase().ends_with(".fx") {
-                format!("{}/reshade-shaders/Shaders/{name}", cat.target_dir)
-            } else {
-                format!("{}/{}", cat.target_dir, relative)
-            };
+                    .any(|(_, name, _, _, _)| name.to_ascii_lowercase().ends_with(".dll"))
+                    && candidates
+                        .iter()
+                        .any(|(_, name, _, _, _)| name.eq_ignore_ascii_case("active.txt"))
+                    && candidates
+                        .iter()
+                        .any(|(_, name, _, _, _)| name.to_ascii_lowercase().ends_with(".png"))));
+        let unity_skins_target = profile
+            .categories
+            .iter()
+            .find(|c| c.id == "Skins")
+            .map(|c| c.target_dir.trim_matches('/').to_string());
+
+        for (deploy_rel, name, category, cat, source) in candidates {
+            let (target, backup_existing, conflict_policy, executable) =
+                if let Some(recipe) = active_recipe {
+                    let Some(resolved) = recipe.resolve_for_mod(
+                        &deploy_rel,
+                        &name,
+                        &item.name,
+                        item.nexus_mod_id,
+                        &cat.target_dir,
+                        &archive_entries,
+                    ) else {
+                        continue;
+                    };
+                    (
+                        resolved.target_rel,
+                        resolved.backup_existing,
+                        resolved.conflict_policy,
+                        resolved.executable,
+                    )
+                } else {
+                    if matches!(profile.engine, super::profiles::GameEngineKind::Unreal) {
+                        let name_low = name.to_lowercase();
+                        if name_low.ends_with(".png")
+                            || name_low.ends_with(".jpg")
+                            || name_low.ends_with(".jpeg")
+                            || name_low.ends_with(".webp")
+                            || name_low.ends_with(".bmp")
+                        {
+                            continue;
+                        }
+                    }
+                    let shader_asset = category == "ReShade"
+                        && deploy_rel.to_lowercase().starts_with("reshade-shaders/");
+                    if !shader_asset
+                        && !cat
+                            .file_patterns
+                            .iter()
+                            .any(|p| glob_matches(p, &deploy_rel) || glob_matches(p, &name))
+                    {
+                        continue;
+                    }
+                    let target = if unity_is_bepinex_framework {
+                        match Self::unity_bepinex_framework_target(&deploy_rel, &name) {
+                            Some(t) => t,
+                            None => continue,
+                        }
+                    } else if unity_is_customizer_skin {
+                        if Self::is_unity_package_metadata_file(&name) {
+                            continue;
+                        }
+                        let base = unity_skins_target
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(cat.target_dir.trim_matches('/'));
+                        if base.is_empty() {
+                            deploy_rel.clone()
+                        } else {
+                            format!("{base}/{deploy_rel}")
+                        }
+                    } else if is_unity {
+                        if Self::is_unity_package_metadata_file(&name) {
+                            continue;
+                        }
+                        let rel_low = deploy_rel.to_ascii_lowercase();
+                        if rel_low.starts_with("bepinex/") {
+                            deploy_rel.clone()
+                        } else {
+                            let base = cat.target_dir.trim_matches('/');
+                            let mod_dir = Self::sanitize_single_dir_name(&item.name);
+                            if base.is_empty() {
+                                format!("{mod_dir}/{deploy_rel}")
+                            } else {
+                                format!("{base}/{mod_dir}/{deploy_rel}")
+                            }
+                        }
+                    } else if category == "Texture" {
+                        format!("{}/{}/{}", cat.target_dir, item.name, deploy_rel)
+                    } else if category == "ReShade" && name.to_lowercase().ends_with(".fx") {
+                        format!("{}/reshade-shaders/Shaders/{name}", cat.target_dir)
+                    } else {
+                        format!("{}/{}", cat.target_dir, deploy_rel)
+                    };
+                    (target, false, ConflictPolicy::Block, false)
+                };
+
             let target = target.trim_start_matches('/').replace('\\', "/");
             relative_path(&target)?;
             let (_, target) =
@@ -636,7 +929,18 @@ impl ModInstaller {
                     "Archivo base protegido: {target}. Este mod requiere una herramienta externa."
                 )));
             }
-            if plan.insert(target.clone(), source).is_some() {
+            if plan
+                .insert(
+                    target.clone(),
+                    PlannedFile {
+                        source,
+                        backup_existing,
+                        conflict_policy,
+                        executable,
+                    },
+                )
+                .is_some()
+            {
                 return Err(AppError::Custom(format!("Destino duplicado: {target}")));
             }
         }
@@ -666,7 +970,13 @@ impl ModInstaller {
         if !target.is_file() || Self::hash_with_cache(&target, cache)? != d.hash {
             return Err(AppError::Custom(format!("El archivo {relative} cambió fuera de la aplicación; se conserva para evitar pérdida de datos.")));
         }
-        changes.insert(relative.into(), d.original.as_ref().map(PathBuf::from));
+        changes.insert(
+            relative.into(),
+            d.original.as_ref().map(|p| ChangeEntry {
+                source: PathBuf::from(p),
+                executable: false,
+            }),
+        );
         Ok(())
     }
 
@@ -683,7 +993,7 @@ impl ModInstaller {
             .prefix("transaction-")
             .tempdir_in(&quarantine)?;
         let mut snapshots = Vec::new();
-        for (relative, source) in changes {
+        for (relative, entry) in changes {
             let (target, _) = checked_join_case_insensitive(&game, relative)?;
             if target.is_dir() {
                 return Err(AppError::Custom(format!(
@@ -691,8 +1001,8 @@ impl ModInstaller {
                     target.display()
                 )));
             }
-            if let Some(source) = source {
-                fs::File::open(source)?;
+            if let Some(entry) = entry {
+                fs::File::open(&entry.source)?;
             }
             let old = if target.exists() {
                 let path = backup.path().join(snapshots.len().to_string());
@@ -722,12 +1032,18 @@ impl ModInstaller {
             &serde_json::to_vec_pretty(&index)?,
         )?;
         let result = (|| -> Result<(), AppError> {
-            for (relative, source) in changes {
+            for (relative, entry) in changes {
                 let (target, _) = checked_join_case_insensitive(&game, relative)?;
-                if let Some(source) = source {
-                    atomic_deploy(source, &target)?;
+                if let Some(entry) = entry {
+                    atomic_deploy(&entry.source, &target)?;
+                    #[cfg(unix)]
+                    if entry.executable {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+                    }
                 } else if target.exists() {
                     fs::remove_file(&target)?;
+                    Self::prune_empty_parents(target.parent(), &game);
                 }
             }
             atomic_write(
@@ -761,6 +1077,29 @@ impl ModInstaller {
             return Err(error);
         }
         Ok(())
+    }
+
+    fn prune_empty_parents(mut current: Option<&Path>, game_root: &Path) {
+        while let Some(dir) = current {
+            if dir == game_root || !dir.starts_with(game_root) {
+                break;
+            }
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "bepinex" | "plugins" | "core" | "mods" | "~mods" | "data" | "pl" | "wp" | "paks"
+            ) {
+                break;
+            }
+            match fs::remove_dir(dir) {
+                Ok(()) => current = dir.parent(),
+                Err(_) => break,
+            }
+        }
     }
 
     fn original_backup(profile: &GameProfile, target: &Path) -> Result<Option<String>, AppError> {
@@ -823,36 +1162,58 @@ impl ModInstaller {
             Self::removal_with_cache(profile, &relative, &d, &mut changes, cache)?;
             deployments.remove(&relative);
         }
-        for (relative, source) in &plan {
+        let mut affected = 0usize;
+        for (relative, planned) in &plan {
+            let source = &planned.source;
             let (target, _) =
                 checked_join_case_insensitive(&profile.get_active_game_dir(), relative)?;
             let old = original_deployments.get(relative);
             let hash = Self::hash_with_cache(source, cache)?;
             if let Some(old) = old {
-                if old.category != category || (!slot && old.mod_name != mod_name) {
+                if old.mod_name != mod_name && planned.conflict_policy == ConflictPolicy::KeepExisting
+                {
+                    continue;
+                }
+                if old.category != category
+                    || (!slot
+                        && planned.conflict_policy != ConflictPolicy::OverwriteSlot
+                        && old.mod_name != mod_name)
+                {
                     return Err(AppError::Custom(format!(
                         "{relative} pertenece al mod {}. Desactívalo primero.",
                         old.mod_name
                     )));
                 }
-                if target.is_file() && Self::hash_with_cache(&target, cache)? != old.hash {
+                if target.is_file()
+                    && old.mod_name == mod_name
+                    && Self::hash_with_cache(&target, cache)? != old.hash
+                {
                     return Err(AppError::Custom(format!(
                         "Archivo modificado externamente: {relative}"
                     )));
                 }
-            } else if target.is_file()
-                && (Self::hash_with_cache(&target, cache)? != hash || !Self::temporary_target(relative))
-                && !target
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
-                && category != "Config"
-            {
-                return Err(AppError::Custom(format!("{relative} ya existe y no pertenece a este mod. Se conserva el archivo original.")));
+            } else if target.is_file() {
+                if planned.conflict_policy == ConflictPolicy::KeepExisting {
+                    continue;
+                }
+                let is_config = planned.backup_existing
+                    || target
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("ReShade.ini"))
+                    || category == "Config";
+                if (Self::hash_with_cache(&target, cache)? != hash
+                    || !Self::temporary_target(relative))
+                    && !is_config
+                {
+                    return Err(AppError::Custom(format!("{relative} ya existe y no pertenece a este mod. Se conserva el archivo original.")));
+                }
             }
             let original = if let Some(old) = old {
                 old.original.clone()
             } else if target.is_file()
-                && (!Self::temporary_target(relative) || Self::hash_with_cache(&target, cache)? != hash)
+                && (planned.backup_existing
+                    || !Self::temporary_target(relative)
+                    || Self::hash_with_cache(&target, cache)? != hash)
             {
                 Self::original_backup(profile, &target)?
             } else {
@@ -867,7 +1228,14 @@ impl ModInstaller {
                     original,
                 },
             );
-            changes.insert(relative.clone(), Some(source.clone()));
+            changes.insert(
+                relative.clone(),
+                Some(ChangeEntry {
+                    source: source.clone(),
+                    executable: planned.executable,
+                }),
+            );
+            affected += 1;
         }
         let config_temp = tempfile::tempdir()?;
         if category == "ReShade" {
@@ -915,14 +1283,20 @@ impl ModInstaller {
                         original,
                     },
                 );
-                changes.insert(rel, Some(staged));
+                changes.insert(
+                    rel,
+                    Some(ChangeEntry {
+                        source: staged,
+                        executable: false,
+                    }),
+                );
             }
         }
         Self::apply(profile, &changes, &deployments)?;
         Ok(InstallResult {
             success: true,
-            message: format!("Mod '{mod_name}' activado ({} archivos).", plan.len()),
-            files_affected: plan.len(),
+            message: format!("Mod '{mod_name}' activado ({affected} archivos)."),
+            files_affected: affected,
             is_vortex_link_overwritten: false,
         })
     }
@@ -967,7 +1341,16 @@ impl ModInstaller {
                 .and_then(|m| m.get(mod_name))
             {
                 if Path::new(&item.path).exists() {
-                    for (relative, source) in Self::plan(profile, item)? {
+                    let planned = match Self::plan(profile, item) {
+                        Ok(p) => p,
+                        Err(AppError::Custom(msg))
+                            if msg.contains("No hay archivos compatibles") =>
+                        {
+                            BTreeMap::new()
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    for (relative, planned) in planned {
                         if deployments.contains_key(&relative) {
                             continue;
                         }
@@ -984,7 +1367,8 @@ impl ModInstaller {
                             &relative,
                         )?;
                         if target.is_file()
-                            && Self::hash_with_cache(&target, cache)? == Self::hash_with_cache(&source, cache)?
+                            && Self::hash_with_cache(&target, cache)?
+                                == Self::hash_with_cache(&planned.source, cache)?
                             && Self::allowed_reset(profile, &relative)
                         {
                             changes.insert(relative, None);
@@ -1150,5 +1534,529 @@ mod tests {
         assert!(!mod_pak.exists(), "~mods pak should be removed");
         assert!(!logic_pak.exists(), "LogicMods pak should be removed");
         assert!(!reshade_ini.exists(), "ReShade.ini should be removed");
+    }
+
+    #[test]
+    fn subfolder_components_deploy_independently_and_reconcile_without_false_positives() {
+        use crate::engine::catalog::ModComponent;
+        use crate::engine::hash_cache::HashCache;
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir.path().join("library").to_string_lossy().into_owned();
+        fs::create_dir_all(game_dir.path().join("SB/Content/Paks/~mods")).unwrap();
+
+        let mod_dir = profile.get_library_dir().join("Paks").join("MakeupPack");
+        fs::create_dir_all(mod_dir.join("nx_101")).unwrap();
+        fs::create_dir_all(mod_dir.join("nx_102")).unwrap();
+        fs::create_dir_all(mod_dir.join("nx_103")).unwrap();
+        fs::write(mod_dir.join("nx_101/Makeup_P.pak"), b"variant-normal").unwrap();
+        fs::write(mod_dir.join("nx_102/Makeup_P.pak"), b"variant-nomoles").unwrap();
+        fs::write(mod_dir.join("nx_103/Pale_P.pak"), b"addon-pale").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "MakeupPack".into(),
+            category: "Paks".into(),
+            files: vec![
+                "nx_101/Makeup_P.pak".into(),
+                "nx_102/Makeup_P.pak".into(),
+                "nx_103/Pale_P.pak".into(),
+            ],
+            path: mod_dir.to_string_lossy().into_owned(),
+            components: vec![
+                ModComponent {
+                    id: "nx_101".into(),
+                    name: "Normal".into(),
+                    category: "Paks".into(),
+                    files: vec!["nx_101/Makeup_P.pak".into()],
+                    is_active: true,
+                    source_subdir: Some("nx_101".into()),
+                    nexus_file_id: Some(101),
+                    ..Default::default()
+                },
+                ModComponent {
+                    id: "nx_102".into(),
+                    name: "No Moles".into(),
+                    category: "Paks".into(),
+                    files: vec!["nx_102/Makeup_P.pak".into()],
+                    is_active: false,
+                    source_subdir: Some("nx_102".into()),
+                    nexus_file_id: Some(102),
+                    ..Default::default()
+                },
+                ModComponent {
+                    id: "nx_103".into(),
+                    name: "Pale Addon".into(),
+                    category: "Paks".into(),
+                    files: vec!["nx_103/Pale_P.pak".into()],
+                    is_active: true,
+                    source_subdir: Some("nx_103".into()),
+                    nexus_file_id: Some(103),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod(&profile, &catalog, "Paks", "MakeupPack").unwrap();
+        assert_eq!(res.files_affected, 2);
+        let deployed_main = game_dir.path().join("SB/Content/Paks/~mods/Makeup_P.pak");
+        let deployed_addon = game_dir.path().join("SB/Content/Paks/~mods/Pale_P.pak");
+        assert!(deployed_main.is_file());
+        assert!(deployed_addon.is_file());
+        assert!(!game_dir.path().join("SB/Content/Paks/~mods/nx_101").exists());
+        assert_eq!(fs::read(&deployed_main).unwrap(), b"variant-normal");
+
+        let cache = HashCache::new(data_dir.path().join("hash_cache.json"));
+        ModInstaller::reconcile_deployments(&profile, &mut catalog, &cache);
+        let reconciled = catalog.get_mod_mut("Paks", "MakeupPack").unwrap();
+        assert!(reconciled.is_active);
+        assert!(reconciled.components[0].is_active);
+        assert!(!reconciled.components[1].is_active, "conflicting inactive variant must not reconcile as active");
+        assert!(reconciled.components[2].is_active);
+    }
+
+    #[test]
+    fn unity_skin_mod_deploys_listed_png_and_txt_while_excluding_root_preview() {
+        use crate::engine::catalog::ModComponent;
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("silksong")
+            .to_string_lossy()
+            .into_owned();
+        fs::create_dir_all(game_dir.path().join("Mods")).unwrap();
+
+        let mod_dir = profile.get_library_dir().join("Mods").join("Cute Hornet");
+        let atlas_dir = mod_dir.join("nx_3102/CuteHornet");
+        fs::create_dir_all(&atlas_dir).unwrap();
+        let atlas_png = atlas_dir.join("atlas0.png");
+        fs::write(mod_dir.join("nx_3102/active.txt"), b"1").unwrap();
+        fs::write(&atlas_png, b"fake-atlas-png").unwrap();
+        fs::write(mod_dir.join("preview.png"), b"nexus-cover").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "Cute Hornet".into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_3102/active.txt".into(),
+                "nx_3102/CuteHornet/atlas0.png".into(),
+            ],
+            path: mod_dir.to_string_lossy().into_owned(),
+            preview_image: Some(mod_dir.join("preview.png").to_string_lossy().into_owned()),
+            preview_images: vec![
+                mod_dir.join("preview.png").to_string_lossy().into_owned(),
+                atlas_png.to_string_lossy().into_owned(),
+            ],
+            components: vec![ModComponent {
+                id: "nx_3102".into(),
+                name: "CuteHornet".into(),
+                category: "Mods".into(),
+                files: vec![
+                    "nx_3102/active.txt".into(),
+                    "nx_3102/CuteHornet/atlas0.png".into(),
+                ],
+                is_active: true,
+                source_subdir: Some("nx_3102".into()),
+                nexus_file_id: Some(3102),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod(&profile, &catalog, "Mods", "Cute Hornet").unwrap();
+        assert_eq!(res.files_affected, 2);
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/active.txt")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/atlas0.png")
+            .is_file());
+        assert!(!game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/preview.png")
+            .exists());
+    }
+
+    #[test]
+    fn unity_bepinex_plugins_isolate_subfolders_and_skip_readme_collisions() {
+        use crate::engine::catalog::ModComponent;
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("silksong")
+            .to_string_lossy()
+            .into_owned();
+
+        let automap_dir = profile.get_library_dir().join("Mods").join("AutoMap");
+        fs::create_dir_all(automap_dir.join("nx_3532")).unwrap();
+        fs::write(automap_dir.join("nx_3532/AutoMap.dll"), b"automap").unwrap();
+        fs::write(automap_dir.join("nx_3532/README.md"), b"readme1").unwrap();
+        fs::write(automap_dir.join("nx_3532/SHA256SUMS"), b"sum1").unwrap();
+
+        let ssc_dir = profile
+            .get_library_dir()
+            .join("Mods")
+            .join("SaveScopedConfig");
+        fs::create_dir_all(ssc_dir.join("nx_3530")).unwrap();
+        fs::write(ssc_dir.join("nx_3530/SaveScopedConfig.dll"), b"ssc").unwrap();
+        fs::write(ssc_dir.join("nx_3530/README.md"), b"readme2").unwrap();
+        fs::write(ssc_dir.join("nx_3530/SHA256SUMS"), b"sum2").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "AutoMap".into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_3532/AutoMap.dll".into(),
+                "nx_3532/README.md".into(),
+                "nx_3532/SHA256SUMS".into(),
+            ],
+            path: automap_dir.to_string_lossy().into_owned(),
+            components: vec![ModComponent {
+                id: "nx_3532".into(),
+                name: "AutoMap".into(),
+                category: "Mods".into(),
+                files: vec![
+                    "nx_3532/AutoMap.dll".into(),
+                    "nx_3532/README.md".into(),
+                    "nx_3532/SHA256SUMS".into(),
+                ],
+                is_active: true,
+                source_subdir: Some("nx_3532".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        catalog.add_or_update(ModItem {
+            name: "SaveScopedConfig".into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_3530/SaveScopedConfig.dll".into(),
+                "nx_3530/README.md".into(),
+                "nx_3530/SHA256SUMS".into(),
+            ],
+            path: ssc_dir.to_string_lossy().into_owned(),
+            components: vec![ModComponent {
+                id: "nx_3530".into(),
+                name: "SaveScopedConfig".into(),
+                category: "Mods".into(),
+                files: vec![
+                    "nx_3530/SaveScopedConfig.dll".into(),
+                    "nx_3530/README.md".into(),
+                    "nx_3530/SHA256SUMS".into(),
+                ],
+                is_active: true,
+                source_subdir: Some("nx_3530".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let r1 = ModInstaller::activate_mod(&profile, &catalog, "Mods", "AutoMap").unwrap();
+        let r2 =
+            ModInstaller::activate_mod(&profile, &catalog, "Mods", "SaveScopedConfig").unwrap();
+        assert_eq!(r1.files_affected, 1);
+        assert_eq!(r2.files_affected, 1);
+        assert!(game_dir
+            .path()
+            .join("BepInEx/plugins/AutoMap/AutoMap.dll")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("BepInEx/plugins/SaveScopedConfig/SaveScopedConfig.dll")
+            .is_file());
+        assert!(!game_dir
+            .path()
+            .join("BepInEx/plugins/AutoMap/README.md")
+            .exists());
+    }
+
+    #[test]
+    fn unity_flattened_bepinex_framework_routes_root_core_and_plugins() {
+        use crate::engine::catalog::ModComponent;
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("silksong")
+            .to_string_lossy()
+            .into_owned();
+
+        let bep_dir = profile
+            .get_library_dir()
+            .join("Mods")
+            .join("BepInEx 5 with Configuration Manager");
+        fs::create_dir_all(bep_dir.join("nx_40")).unwrap();
+        fs::write(bep_dir.join("nx_40/winhttp.dll"), b"doorstop").unwrap();
+        fs::write(bep_dir.join("nx_40/doorstop_config.ini"), b"[General]").unwrap();
+        fs::write(bep_dir.join("nx_40/BepInEx.Preloader.dll"), b"preloader").unwrap();
+        fs::write(bep_dir.join("nx_40/0Harmony.dll"), b"harmony").unwrap();
+        fs::write(bep_dir.join("nx_40/ConfigurationManager.dll"), b"cfgmgr").unwrap();
+        fs::write(bep_dir.join("nx_40/README.md"), b"readme").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "BepInEx 5 with Configuration Manager".into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_40/winhttp.dll".into(),
+                "nx_40/doorstop_config.ini".into(),
+                "nx_40/BepInEx.Preloader.dll".into(),
+                "nx_40/0Harmony.dll".into(),
+                "nx_40/ConfigurationManager.dll".into(),
+                "nx_40/README.md".into(),
+            ],
+            path: bep_dir.to_string_lossy().into_owned(),
+            components: vec![ModComponent {
+                id: "nx_40".into(),
+                name: "BepInEx".into(),
+                category: "Mods".into(),
+                files: vec![
+                    "nx_40/winhttp.dll".into(),
+                    "nx_40/doorstop_config.ini".into(),
+                    "nx_40/BepInEx.Preloader.dll".into(),
+                    "nx_40/0Harmony.dll".into(),
+                    "nx_40/ConfigurationManager.dll".into(),
+                    "nx_40/README.md".into(),
+                ],
+                is_active: true,
+                source_subdir: Some("nx_40".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod(
+            &profile,
+            &catalog,
+            "Mods",
+            "BepInEx 5 with Configuration Manager",
+        )
+        .unwrap();
+        assert_eq!(res.files_affected, 5);
+        assert!(game_dir.path().join("winhttp.dll").is_file());
+        assert!(game_dir.path().join("doorstop_config.ini").is_file());
+        assert!(game_dir
+            .path()
+            .join("BepInEx/core/BepInEx.Preloader.dll")
+            .is_file());
+        assert!(game_dir.path().join("BepInEx/core/0Harmony.dll").is_file());
+        assert!(game_dir
+            .path()
+            .join("BepInEx/plugins/ConfigurationManager/ConfigurationManager.dll")
+            .is_file());
+        assert!(!game_dir.path().join("README.md").exists());
+    }
+
+    #[test]
+    fn stellar_blade_nexus_multi_variant_deploys_only_active_variant_and_switches() {
+        use crate::engine::catalog::{ModComponent, ModVariant};
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("stellar_blade")
+            .to_string_lossy()
+            .into_owned();
+
+        let mod_dir = profile.get_library_dir().join("Paks").join("Eve Outfit");
+        fs::create_dir_all(mod_dir.join("nx_500/Barefoot")).unwrap();
+        fs::create_dir_all(mod_dir.join("nx_500/High Heels")).unwrap();
+        fs::write(mod_dir.join("nx_500/Barefoot/Outfit_P.pak"), b"barefoot-pak").unwrap();
+        fs::write(mod_dir.join("nx_500/High Heels/Outfit_P.pak"), b"heels-pak").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "Eve Outfit".into(),
+            category: "Paks".into(),
+            files: vec![
+                "nx_500/Barefoot/Outfit_P.pak".into(),
+                "nx_500/High Heels/Outfit_P.pak".into(),
+            ],
+            path: mod_dir.to_string_lossy().into_owned(),
+            components: vec![ModComponent {
+                id: "nx_500".into(),
+                name: "Eve Outfit".into(),
+                category: "Paks".into(),
+                files: vec![
+                    "nx_500/Barefoot/Outfit_P.pak".into(),
+                    "nx_500/High Heels/Outfit_P.pak".into(),
+                ],
+                is_active: true,
+                source_subdir: Some("nx_500".into()),
+                ..Default::default()
+            }],
+            variants: vec![
+                ModVariant {
+                    id: "var_0".into(),
+                    name: "Barefoot".into(),
+                    files: vec!["Outfit_P.pak".into()],
+                    preview_image: None,
+                },
+                ModVariant {
+                    id: "var_1".into(),
+                    name: "High Heels".into(),
+                    files: vec!["Outfit_P.pak".into()],
+                    preview_image: None,
+                },
+            ],
+            active_variant_id: Some("var_0".into()),
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "Paks",
+            "Eve Outfit",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(res.files_affected, 1);
+        let deployed_pak = game_dir.path().join("SB/Content/Paks/~mods/Outfit_P.pak");
+        assert_eq!(fs::read(&deployed_pak).unwrap(), b"barefoot-pak");
+        assert!(!game_dir
+            .path()
+            .join("SB/Content/Paks/~mods/Barefoot")
+            .exists());
+        assert!(!game_dir
+            .path()
+            .join("SB/Content/Paks/~mods/High Heels")
+            .exists());
+
+        catalog
+            .categories
+            .get_mut("Paks")
+            .unwrap()
+            .get_mut("Eve Outfit")
+            .unwrap()
+            .active_variant_id = Some("var_1".into());
+        let res2 = ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "Paks",
+            "Eve Outfit",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(res2.files_affected, 1);
+        assert_eq!(fs::read(&deployed_pak).unwrap(), b"heels-pak");
+    }
+
+    #[test]
+    fn recipe_keep_existing_preserves_user_config_file() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("stellar_blade")
+            .to_string_lossy()
+            .into_owned();
+
+        let existing_ini = game_dir.path().join("SB/Binaries/Win64/UE4SS-settings.ini");
+        fs::create_dir_all(existing_ini.parent().unwrap()).unwrap();
+        fs::write(&existing_ini, b"user-custom-settings").unwrap();
+
+        let mod_dir = profile.get_library_dir().join("UE4SS").join("UE4SS");
+        fs::create_dir_all(mod_dir.join("ue4ss")).unwrap();
+        fs::write(mod_dir.join("dwmapi.dll"), b"proxy").unwrap();
+        fs::write(mod_dir.join("ue4ss/UE4SS-settings.ini"), b"default-settings").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "UE4SS".into(),
+            category: "UE4SS".into(),
+            files: vec!["dwmapi.dll".into(), "ue4ss/UE4SS-settings.ini".into()],
+            path: mod_dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "UE4SS",
+            "UE4SS",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(res.files_affected, 2);
+        assert_eq!(fs::read(&existing_ini).unwrap(), b"user-custom-settings");
+
+        // Now test KeepExisting on SB/Binaries/Win64/UE4SS-settings.ini directly at root
+        let existing_root_ini = game_dir.path().join("SB/Binaries/Win64/UE4SS-settings.ini");
+        let mod_dir2 = profile.get_library_dir().join("UE4SS").join("UE4SSRoot");
+        fs::create_dir_all(&mod_dir2).unwrap();
+        fs::write(mod_dir2.join("UE4SS-settings.ini"), b"overwrite-attempt").unwrap();
+        fs::write(mod_dir2.join("UE4SS.dll"), b"core-dll").unwrap();
+        catalog.add_or_update(ModItem {
+            name: "UE4SSRoot".into(),
+            category: "UE4SS".into(),
+            files: vec!["UE4SS-settings.ini".into(), "UE4SS.dll".into()],
+            path: mod_dir2.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let res2 = ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "UE4SS",
+            "UE4SSRoot",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(res2.files_affected, 1);
+        assert_eq!(
+            fs::read(&existing_root_ini).unwrap(),
+            b"user-custom-settings"
+        );
+        assert!(game_dir
+            .path()
+            .join("SB/Binaries/Win64/UE4SS.dll")
+            .is_file());
     }
 }

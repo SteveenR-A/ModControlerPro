@@ -31,6 +31,18 @@ Los formatos `.zip` y `.7z` se leen con el backend incluido. Para `.rar` hace fa
 
 Los packs pueden incluir componentes y variantes. Los fallos al alternar un componente o seleccionar una variante se muestran en la interfaz. Las herramientas de motor y los mods que requieren reemplazar archivos base protegidos necesitan una herramienta externa compatible.
 
+## Navegar e instalar desde Nexus Mods
+
+1. Abre **Explorar Nexus** en la barra superior o en la barra lateral.
+2. Pega tu API Key personal de Nexus Mods y pulsa **Conectar**. La clave se valida en el acto y se guarda localmente en el directorio de datos (con permisos `0600` en Linux); puedes cerrar sesión desde la misma vista.
+3. Busca por nombre o cambia el orden (populares, actualizados, etc.). El filtro de contenido adulto se aplica a la búsqueda.
+4. Abre un mod para ver sus pestañas: **Descripción**, **Archivos**, **Imágenes**, **Logs** y **Stats**, con requisitos, mods que lo usan, estado de virus y enlaces a Posts/Bugs.
+5. Con cuenta **Premium**, el botón **Instalar/Actualizar** de cada archivo lo descarga e instala directamente. Con cuenta **Free**, el botón **Descargar (nxm://)** abre el flujo del sitio y entrega el enlace a la aplicación.
+
+La primera vez que uses `nxm://`, registra el manejador con **Registrar nxm://** (también disponible desde Configuración). La aplicación mantiene una sola instancia y reenvía los enlaces entrantes a la ventana ya abierta. Por defecto los distintos archivos descargados de un mismo mod se agrupan como partes activables dentro de una sola tarjeta (con subcarpetas aisladas `nx_<file_id>`); puedes cambiar este comportamiento, limpiar la caché de Nexus y controlar el borrado automático de archivos comprimidos tras instalar desde **Configuración → Nexus Mods**.
+
+La ficha muestra la portada y las capturas incrustadas en la descripción del mod. Nexus no expone la galería completa del mod por API: los banners de donación y logotipos (Ko-fi, Buy Me a Coffee, Patreon, etc.) se descartan, se reutilizan miniaturas cacheadas (guardando la portada elegida y hasta 5 capturas de la descripción si está activado) y la galería completa se consulta con **Ver todas en Nexus**.
+
 ## Recuperar una biblioteca de Windows
 
 1. Selecciona el juego que quieres recuperar.
@@ -66,7 +78,7 @@ La adopción de mods externos es una operación diferente: sirve para catalogar 
 
 Puedes asignar una imagen desde el menú de la tarjeta, pegar una imagen con el botón del portapapeles o usar `Ctrl + V` cuando la tarjeta tenga el foco. En Windows puedes preparar la captura con `Win + Shift + S`.
 
-Las imágenes asignadas se validan y convierten en Rust a `preview.png` dentro de la carpeta del mod. Se admiten PNG, JPEG, WebP, GIF (primer fotograma) y BMP. El límite de entrada es 20 MiB y 8192 píxeles por lado; las imágenes grandes se reducen hasta 1920 píxeles, conservando la proporción y sin ampliar las pequeñas. Un archivo inválido se rechaza antes de reemplazar la portada anterior.
+Las imágenes asignadas se validan y optimizan en Rust dentro de la carpeta del mod (JPEG calidad 88 para imágenes opacas o PNG cuando tienen transparencia, reduciendo portadas/galería hasta 1280 píxeles sin ampliar imágenes pequeñas; límite de entrada de 20 MiB y 8192 píxeles por lado). Un archivo inválido se rechaza antes de reemplazar la portada anterior. También puedes pegar o elegir portadas por paquete o variante, ajustar el encuadre (`Superior`, `Centrado`, `Ajustar completa`) y activar el difuminado de portadas `+18` desde **Opciones** o **Configuración → Nexus Mods**; las portadas personalizadas no se sobrescriben al actualizar desde Nexus.
 
 El botón del portapapeles utiliza el acceso nativo desde Rust en Windows, X11 y Wayland. El atajo `Ctrl+V` puede entregar la imagen desde el escritorio y utiliza el mismo guardado validado en Rust. Si no hay una imagen compatible o el escritorio no permite leerla, se muestra el error.
 
@@ -88,7 +100,7 @@ Marca las casillas de las tarjetas o usa **Seleccionar visibles**. **Activar sel
 
 Para guardar un conjunto, selecciona los mods, introduce un nombre y pulsa **Guardar selección**. Guardar con un nombre existente actualiza ese conjunto. Cargarlo vuelve a seleccionar sus mods, sin activarlos automáticamente. Los conjuntos están aislados por juego y no cambian las variantes ni la configuración de componentes. Un mod eliminado de la biblioteca deja de estar disponible aunque figure en un conjunto antiguo.
 
-La revisión previa muestra qué archivos se crearán, reemplazarán o retirarán y cuáles se conservarán por un conflicto. Desactiva el mod propietario o resuelve el conflicto antes de continuar. No puedes activar a la vez destinos repetidos ni dos mods para una misma ranura. El backend vuelve a comprobar el estado al aplicar, por lo que un cambio externo posterior a la revisión puede detener la activación.
+La revisión previa muestra qué archivos se crearán, reemplazarán o retirarán y cuáles se conservarán por un conflicto. Desactiva el mod propietario o resuelve el conflicto antes de continuar. No puedes activar a la vez destinos repetidos ni dos mods para una misma ranura. En paquetes agrupados de Nexus (`nexus_mod_id`), dos ediciones principales (`MAIN` / `OLD_VERSION`) de la misma categoría se alternan automáticamente aunque sus `.pak` tengan nombres distintos (p. ej. CNS vs estándar); si ya existe el comprimido descargado en caché, la ficha muestra **En caché** + **Instalar local** (1 clic incluso en Nexus Free) y **Reintentar** lo reutiliza sin volver a descargar. El backend vuelve a comprobar el estado al aplicar, por lo que un cambio externo posterior a la revisión puede detener la activación.
 
 ## Diagnosticar, consultar errores y recuperar configuración
 
@@ -118,6 +130,6 @@ Dentro de esa raíz, `profiles.json` contiene los perfiles y `library/<game_id>/
 
 ## Comprobación manual tras actualizar
 
-Para revisar una instalación concreta, comprueba la selección de carpetas, la importación de un mod de prueba, el cambio entre juegos, el pegado de una portada y la persistencia del tema al reiniciar. Comprueba también la activación y desactivación con el juego cerrado y el inicio del juego desde la aplicación.
+Para revisar una instalación concreta, comprueba la selección de carpetas, la importación de un mod de prueba, el cambio entre juegos, el pegado de una portada y la persistencia del tema al reiniciar. Comprueba también la activación y desactivación con el juego cerrado y el inicio del juego desde la aplicación. En Nexus, verifica la conexión con tu API Key, una búsqueda, la apertura de la ficha y, si procede, la descarga/instalación de un archivo y el registro de `nxm://`.
 
-Las pruebas automáticas de Rust (`cargo test --workspace`) cubren motor (`mcp-core`), decodificación real de imágenes a GPU, filtros/orden, aislamiento de respuestas asíncronas, los 12 temas dinámicos y navegación en ventana headless GPUI (`#[gpui_kit::test]`). Los diálogos nativos, el portapapeles real del sistema y el lanzamiento con juegos reales en Windows y Linux siguen requiriendo comprobación manual. La validación en GitHub Actions se ejecuta al publicar los cambios.
+Las pruebas automáticas de Rust (`cargo test --workspace`) cubren motor (`mcp-core`), decodificación real de imágenes a GPU, filtros/orden, aislamiento de respuestas asíncronas, los 12 temas dinámicos y navegación en ventana headless GPUI (`#[gpui_kit::test]`). En `mcp-core` también se validan el parseo GraphQL de Nexus (búsqueda, detalle, etiquetas `LegacyTag`, requisitos, archivos y galería) y el filtrado de banners de donación. Los diálogos nativos, el portapapeles real del sistema, la conexión real con Nexus y el lanzamiento con juegos reales en Windows y Linux siguen requiriendo comprobación manual. La validación en GitHub Actions se ejecuta al publicar los cambios.

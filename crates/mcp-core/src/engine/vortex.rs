@@ -409,6 +409,7 @@ mod tests {
             supports_reshade: false,
             supports_vortex_bridge: false,
             is_installed: false,
+            recipe: None,
         };
         assert_eq!(
             nexus_mods_url_for_profile(Some(&custom_profile), Some("Maelle")),

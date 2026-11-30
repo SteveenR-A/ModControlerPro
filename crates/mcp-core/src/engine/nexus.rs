@@ -511,7 +511,7 @@ impl NexusClient {
                   adultContent
                   createdAt
                   updatedAt
-                  tags
+                  tags { name }
                   uploader { name }
                   modCategory { name }
                   modRequirements {
@@ -853,37 +853,38 @@ impl NexusClient {
         game_name: &str,
         api_key: Option<&str>,
     ) -> Result<Option<String>, AppError> {
-        let clean_name = clean_game_title_for_nexus(game_name);
-        if clean_name.len() < 2 {
-            return Ok(None);
-        }
+        let candidates = nexus_game_search_candidates(game_name);
+        for candidate in candidates {
+            let payload = json!({
+                "query": "query SearchGame($name: String!) { games(filter: { name: [{ value: $name, op: WILDCARD }] }, count: 8) { nodes { id domainName name } } }",
+                "variables": { "name": candidate }
+            });
 
-        let payload = json!({
-            "query": "query SearchGame($name: String!) { games(filter: { name: [{ value: $name, op: WILDCARD }] }, count: 8) { nodes { id domainName name } } }",
-            "variables": { "name": clean_name }
-        });
-
-        let mut req = self
-            .http
-            .post(NEXUS_GRAPHQL_URL)
-            .timeout(Duration::from_secs(6))
-            .header("Content-Type", "application/json")
-            .json(&payload);
-        if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.header("apikey", key);
+            let mut req = self
+                .http
+                .post(NEXUS_GRAPHQL_URL)
+                .timeout(Duration::from_secs(6))
+                .header("Content-Type", "application/json")
+                .json(&payload);
+            if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+                req = req.header("apikey", key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| AppError::Custom(format!("Error buscando juego en Nexus: {e}")))?;
+            if !resp.status().is_success() {
+                continue;
+            }
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| AppError::Custom(format!("Error leyendo respuesta Nexus: {e}")))?;
+            if let Ok(Some(domain)) = parse_games_lookup_response(&body, &candidate) {
+                return Ok(Some(domain));
+            }
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| AppError::Custom(format!("Error buscando juego en Nexus: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(None);
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| AppError::Custom(format!("Error leyendo respuesta Nexus: {e}")))?;
-        parse_games_lookup_response(&body, &clean_name)
+        Ok(None)
     }
 }
 
@@ -892,6 +893,145 @@ pub fn clean_game_title_for_nexus(name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn roman_numerals_to_arabic(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if ch.is_ascii_alphabetic() {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(idx, next_ch)) = chars.peek() {
+                if next_ch.is_ascii_alphanumeric() {
+                    end = idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let token = &s[start..end];
+            let replacement = match token.to_ascii_uppercase().as_str() {
+                "II" => Some("2"),
+                "III" => Some("3"),
+                "IV" => Some("4"),
+                "V" => Some("5"),
+                "VI" => Some("6"),
+                "VII" => Some("7"),
+                "VIII" => Some("8"),
+                "IX" => Some("9"),
+                "X" => Some("10"),
+                _ => None,
+            };
+            if let Some(num) = replacement {
+                out.push_str(num);
+            } else {
+                out.push_str(token);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn nexus_game_search_candidates(game_name: &str) -> Vec<String> {
+    let base = clean_game_title_for_nexus(game_name);
+    if base.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut push = |candidate: String| {
+        let trimmed = candidate.trim().to_string();
+        if trimmed.len() >= 2
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            out.push(trimmed);
+        }
+    };
+
+    push(base.clone());
+    push(roman_numerals_to_arabic(&base));
+
+    if let Some((prefix, _)) = base.split_once(':').or_else(|| base.split_once(" - ")) {
+        let prefix_trim = prefix.trim().to_string();
+        push(prefix_trim.clone());
+        push(roman_numerals_to_arabic(&prefix_trim));
+    }
+
+    let suffixes = [
+        "Scholar of the First Sin",
+        "Game of the Year Edition",
+        "Definitive Edition",
+        "Anniversary Edition",
+        "Director's Cut",
+        "Complete Edition",
+        "Enhanced Edition",
+        "Special Edition",
+        "Remastered",
+        "GOTY",
+    ];
+    let mut stripped = base.clone();
+    for suffix in suffixes {
+        if let Some(pos) = stripped
+            .to_ascii_lowercase()
+            .rfind(&suffix.to_ascii_lowercase())
+        {
+            let before = stripped[..pos]
+                .trim()
+                .trim_end_matches([':', '-', ' '])
+                .trim();
+            if before.len() >= 2 {
+                stripped = before.to_string();
+                push(stripped.clone());
+                push(roman_numerals_to_arabic(&stripped));
+            }
+        }
+    }
+
+    out
+}
+
+pub fn sanitize_nexus_domain_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        let (host, path) = rest.split_once('/')?;
+        let host_low = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+        if !host_low.ends_with("nexusmods.com") {
+            return None;
+        }
+        let seg = path.split('/').find(|s| !s.is_empty())?;
+        seg.split(['?', '#']).next().unwrap_or("")
+    } else if let Some(rest) = trimmed
+        .to_ascii_lowercase()
+        .find("nexusmods.com/")
+        .map(|idx| &trimmed[idx + "nexusmods.com/".len()..])
+    {
+        let seg = rest.split('/').find(|s| !s.is_empty())?;
+        seg.split(['?', '#']).next().unwrap_or("")
+    } else {
+        trimmed.trim_matches('/')
+    };
+
+    let slug = candidate.trim().to_ascii_lowercase();
+    if slug.len() < 2
+        || slug.len() > 80
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(slug)
 }
 
 fn normalize_title_key(s: &str) -> String {
@@ -936,13 +1076,20 @@ pub fn parse_games_lookup_response(raw: &str, game_name: &str) -> Result<Option<
         return Ok(None);
     }
 
-    let target_key = normalize_title_key(&clean_game_title_for_nexus(game_name));
+    let clean = clean_game_title_for_nexus(game_name);
+    let target_key = normalize_title_key(&clean);
+    let target_arabic_key = normalize_title_key(&roman_numerals_to_arabic(&clean));
     if target_key.is_empty() {
         return Ok(None);
     }
 
     if let Some(exact) = nodes.iter().find(|n| {
-        !n.domain_name.trim().is_empty() && normalize_title_key(&n.name) == target_key
+        if n.domain_name.trim().is_empty() {
+            return false;
+        }
+        let k = normalize_title_key(&n.name);
+        let k_arabic = normalize_title_key(&roman_numerals_to_arabic(&n.name));
+        k == target_key || k == target_arabic_key || k_arabic == target_arabic_key
     }) {
         return Ok(Some(exact.domain_name.trim().to_string()));
     }
@@ -952,7 +1099,13 @@ pub fn parse_games_lookup_response(raw: &str, game_name: &str) -> Result<Option<
         .filter(|n| !n.domain_name.trim().is_empty())
         .filter(|n| {
             let k = normalize_title_key(&n.name);
-            k.starts_with(&target_key) || target_key.starts_with(&k) || k.contains(&target_key)
+            let k_arabic = normalize_title_key(&roman_numerals_to_arabic(&n.name));
+            let matched = [k.as_str(), k_arabic.as_str()].into_iter().any(|cand| {
+                [target_key.as_str(), target_arabic_key.as_str()]
+                    .into_iter()
+                    .any(|tgt| cand.starts_with(tgt) || tgt.starts_with(cand) || cand.contains(tgt))
+            });
+            matched
         })
         .min_by_key(|n| n.name.len());
 
@@ -1042,7 +1195,7 @@ struct GqlModNode {
     #[serde(default)]
     updated_at: Option<String>,
     #[serde(default)]
-    tags: Vec<String>,
+    tags: Vec<GqlTag>,
     #[serde(default)]
     uploader: Option<GqlUploader>,
     #[serde(default)]
@@ -1057,6 +1210,25 @@ struct GqlModNode {
 struct GqlUploader {
     #[serde(default)]
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GqlTag {
+    Named {
+        #[serde(default)]
+        name: String,
+    },
+    Plain(String),
+}
+
+impl GqlTag {
+    fn name(&self) -> &str {
+        match self {
+            GqlTag::Named { name } => name.as_str(),
+            GqlTag::Plain(name) => name.as_str(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1285,6 +1457,108 @@ fn push_unique_http_url(out: &mut Vec<String>, candidate: &str) {
     }
 }
 
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// Dominios de donación, apoyo o redes sociales que nunca son capturas del mod.
+fn is_support_or_social_url(url: &str) -> bool {
+    const HOSTS: &[&str] = &[
+        "ko-fi.com",
+        "kofi.com",
+        "buymeacoffee.com",
+        "patreon.com",
+        "paypal.com",
+        "paypal.me",
+        "discord.gg",
+        "discord.com",
+        "youtube.com",
+        "youtu.be",
+        "twitch.tv",
+        "twitter.com",
+        "x.com",
+        "instagram.com",
+        "facebook.com",
+        "tiktok.com",
+        "venmo.com",
+        "cash.app",
+        "liberapay.com",
+        "subscribestar.com",
+        "gofundme.com",
+        "bsky.app",
+        "tumblr.com",
+    ];
+    url_host(url).is_some_and(|host| HOSTS.iter().any(|d| host_matches(&host, d)))
+}
+
+/// Detecta imágenes que son logotipos, botones o banners de apoyo en vez de capturas.
+fn is_branding_image(url: &str) -> bool {
+    if is_support_or_social_url(url) {
+        return true;
+    }
+    let lower = url.to_ascii_lowercase();
+    let path = lower.split(['?', '#']).next().unwrap_or(&lower);
+    if path.ends_with(".svg") {
+        return true;
+    }
+    const KEYWORDS: &[&str] = &[
+        "buymeacoffee",
+        "buy-me-a-coffee",
+        "ko-fi",
+        "kofi",
+        "patreon",
+        "paypal",
+        "donat",
+        "logo",
+        "banner",
+        "button",
+        "badge",
+        "signature",
+        "subscribe",
+        "discord",
+        "youtube",
+        "twitch",
+    ];
+    KEYWORDS.iter().any(|k| path.contains(k))
+}
+
+/// Elimina enlaces de apoyo/redes que envuelven imágenes de marca (Ko-fi, Patreon…).
+fn strip_support_links(raw: &str) -> String {
+    let mut cleaned = raw.to_string();
+    if let Ok(re_bb) = regex::Regex::new(r#"(?is)\[url=([^\]\s]+)\](.*?)\[/url\]"#) {
+        cleaned = re_bb
+            .replace_all(&cleaned, |caps: &regex::Captures| {
+                if is_support_or_social_url(&caps[1]) {
+                    String::new()
+                } else {
+                    caps[0].to_string()
+                }
+            })
+            .into_owned();
+    }
+    if let Ok(re_html) = regex::Regex::new(r#"(?is)<a\s[^>]*href=['"]([^'"]+)['"][^>]*>.*?</a>"#) {
+        cleaned = re_html
+            .replace_all(&cleaned, |caps: &regex::Captures| {
+                if is_support_or_social_url(&caps[1]) {
+                    String::new()
+                } else {
+                    caps[0].to_string()
+                }
+            })
+            .into_owned();
+    }
+    cleaned
+}
+
 fn extract_gallery_urls(
     picture_url: Option<&str>,
     thumbnail_large_url: Option<&str>,
@@ -1297,17 +1571,24 @@ fn extract_gallery_urls(
         push_unique_http_url(&mut urls, large);
     }
 
+    let description = strip_support_links(raw_description);
     if let Ok(re_bb) = regex::Regex::new(r#"(?is)\[img\](https?://[^\s\[]+)\[/img\]"#) {
-        for cap in re_bb.captures_iter(raw_description) {
+        for cap in re_bb.captures_iter(&description) {
             if let Some(m) = cap.get(1) {
-                push_unique_http_url(&mut urls, m.as_str());
+                let candidate = m.as_str();
+                if !is_branding_image(candidate) {
+                    push_unique_http_url(&mut urls, candidate);
+                }
             }
         }
     }
     if let Ok(re_html) = regex::Regex::new(r#"(?is)<img[^>]+src=['"](https?://[^'"]+)['"]"#) {
-        for cap in re_html.captures_iter(raw_description) {
+        for cap in re_html.captures_iter(&description) {
             if let Some(m) = cap.get(1) {
-                push_unique_http_url(&mut urls, m.as_str());
+                let candidate = m.as_str();
+                if !is_branding_image(candidate) {
+                    push_unique_http_url(&mut urls, candidate);
+                }
             }
         }
     }
@@ -1412,7 +1693,7 @@ pub fn parse_mod_detail_response(raw: &str, domain: &str) -> Result<NexusModDeta
     let tags: Vec<String> = node
         .tags
         .iter()
-        .map(|t| t.trim().to_string())
+        .map(|t| t.name().trim().to_string())
         .filter(|t| !t.is_empty())
         .collect();
 
@@ -1958,6 +2239,7 @@ mod tests {
                 "pictureUrl": "https://cdn.example.com/cover.jpg",
                 "createdAt": "2026-11-25T12:50:00Z",
                 "updatedAt": "2026-11-25T12:50:00Z",
+                "tags": [{ "name": "Outfits" }, { "name": "  " }, { "name": "EVE" }],
                 "uploader": { "name": "BilibiliMT" },
                 "modCategory": { "name": "Outfits" },
                 "downloads": 332,
@@ -2020,6 +2302,7 @@ mod tests {
         );
         assert_eq!(detail.requirements.len(), 1);
         assert_eq!(detail.requirements[0].mod_id, Some(1496));
+        assert_eq!(detail.tags, vec!["Outfits", "EVE"]);
         assert_eq!(
             format_nexus_iso_date(detail.created_at.as_deref().unwrap()),
             "25 nov 2026"
@@ -2040,5 +2323,56 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].0, "1.2.0");
         assert_eq!(logs[0].1, vec!["Fixed bug", "Added hair"]);
+    }
+
+    #[test]
+    fn gallery_extraction_skips_donation_and_branding_images() {
+        let description = concat!(
+            "[url=https://ko-fi.com/bourbibouze][img]https://global.discourse-cdn.com/mcneel/uploads/53f9.png[/img][/url]\n",
+            "[img]https://cdn.example.com/shot1.jpg[/img]\n",
+            "<a href=\"https://www.patreon.com/author\"><img src=\"https://cdn.example.com/support.png\"></a>\n",
+            "[img]https://cdn.example.com/logo.png[/img]\n",
+            "[img]https://cdn.example.com/shot2.png[/img]\n",
+            "[url=https://www.nexusmods.com/stellarblade/mods/46][img]https://cdn.example.com/shot3.jpg[/img][/url]"
+        );
+        let urls = extract_gallery_urls(
+            Some("https://cdn.example.com/cover.jpg"),
+            None,
+            description,
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "https://cdn.example.com/cover.jpg",
+                "https://cdn.example.com/shot1.jpg",
+                "https://cdn.example.com/shot2.png",
+                "https://cdn.example.com/shot3.jpg"
+            ]
+        );
+    }
+
+    #[test]
+    fn nexus_game_candidates_roman_numerals_and_domain_sanitizer_work() {
+        let candidates = nexus_game_search_candidates("DARK SOULS™ II: Scholar of the First Sin");
+        assert!(candidates.iter().any(|c| c == "DARK SOULS II: Scholar of the First Sin"));
+        assert!(candidates.iter().any(|c| c == "DARK SOULS II"));
+        assert!(candidates.iter().any(|c| c == "DARK SOULS 2"));
+
+        assert_eq!(
+            sanitize_nexus_domain_input("https://www.nexusmods.com/darksouls2/mods/123"),
+            Some("darksouls2".to_string())
+        );
+        assert_eq!(
+            sanitize_nexus_domain_input("  DarkSouls2  "),
+            Some("darksouls2".to_string())
+        );
+        assert_eq!(
+            sanitize_nexus_domain_input("https://example.com/darksouls2"),
+            None
+        );
+
+        let gql = r#"{"data":{"games":{"nodes":[{"id":482,"domainName":"darksouls2","name":"Dark Souls 2"}]}}}"#;
+        let matched = parse_games_lookup_response(gql, "DARK SOULS II").unwrap();
+        assert_eq!(matched.as_deref(), Some("darksouls2"));
     }
 }

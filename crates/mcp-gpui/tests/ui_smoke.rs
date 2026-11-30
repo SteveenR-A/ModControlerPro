@@ -36,6 +36,15 @@ impl Render for TestRoot {
 fn temp_core_and_runtime() -> (tempfile::TempDir, Arc<AppCore>, Arc<tokio::runtime::Runtime>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let core = Arc::new(AppCore::new(dir.path().to_path_buf()));
+    for (id, folder) in [
+        ("nier_automata", "Games/NieRAutomata"),
+        ("stellar_blade", "Games/StellarBlade"),
+    ] {
+        let game_dir = dir.path().join(folder);
+        std::fs::create_dir_all(&game_dir).expect("create mock game dir");
+        core.save_game_path_sync(id, game_dir.to_string_lossy().into_owned())
+            .expect("seed mock game profile");
+    }
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -739,6 +748,16 @@ fn stellar_blade_and_nexus_explorer_render_cleanly(cx: &mut TestAppContext) {
         window.render_frame(cx);
 
         assert!(window.try_find("nx-card-9999").is_none(), "foreign game card leaked into Nexus grid");
+        assert!(window.try_find("nx-next-page").is_some(), "missing nx-next-page");
+        let prev_epoch = app.read_with(cx, |state, _| state.nexus_scroll_epoch);
+        app.update(cx, |state, cx| {
+            state.reset_nexus_scroll();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        app.read_with(cx, |state, _| {
+            assert_eq!(state.nexus_scroll_epoch, prev_epoch + 1);
+        });
         app.read_with(cx, |state, _| {
             assert_eq!(
                 state.nexus_thumb_paths.get(&("stellarblade".to_string(), 1496)).map(String::as_str),
@@ -755,7 +774,30 @@ fn stellar_blade_and_nexus_explorer_render_cleanly(cx: &mut TestAppContext) {
         assert!(window.try_find("nx-close-inspector").is_some(), "missing nx-close-inspector");
         assert!(window.try_find("nx-detail-open-full").is_some(), "missing nx-detail-open-full");
         assert!(window.try_find("nx-detail-open-web").is_some(), "missing nx-detail-open-web");
+        assert!(window.try_find("nx-group-mode-btn").is_some(), "missing nx-group-mode-btn");
         assert!(window.try_find("nx-dl-13020").is_some(), "missing nx-dl-13020");
+
+        let cached_zip = core.nexus_download_archive_path(
+            1496,
+            &NexusModFile {
+                file_id: 13020,
+                name: "Main Archive".to_string(),
+                version: "2.2".to_string(),
+                category: "MAIN".to_string(),
+                size_bytes: 8_321_143,
+                file_name: "CustomNanosuitSystem-1496-2-2.zip".to_string(),
+                is_primary: true,
+                ..Default::default()
+            },
+        );
+        std::fs::create_dir_all(cached_zip.parent().unwrap()).unwrap();
+        std::fs::write(&cached_zip, vec![0x50u8; 8_321_143]).unwrap();
+        app.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nx-inst-13020").is_some(),
+            "cached archive should allow local 1-click install even on Free tier"
+        );
 
         app.update(cx, |state, cx| {
             state.nexus_full_view = true;
@@ -941,6 +983,8 @@ fn downloads_embedded_reshade_selective_adoption_and_inspector_gallery_render(
                         files: vec!["red.pak".to_string()],
                         is_active: true,
                         preview_image: None,
+                        source_subdir: Some("nx_1".to_string()),
+                        ..Default::default()
                     },
                     ModComponent {
                         id: "pkg_blue".to_string(),
@@ -949,6 +993,8 @@ fn downloads_embedded_reshade_selective_adoption_and_inspector_gallery_render(
                         files: vec!["blue.pak".to_string()],
                         is_active: false,
                         preview_image: None,
+                        source_subdir: Some("nx_2".to_string()),
+                        ..Default::default()
                     },
                 ],
                 ..Default::default()
@@ -963,7 +1009,30 @@ fn downloads_embedded_reshade_selective_adoption_and_inspector_gallery_render(
         window.render_frame(cx);
         assert!(window.try_find("insp-add-gallery").is_some(), "missing insp-add-gallery");
         assert!(window.try_find("comp-cov-pkg_red").is_some(), "missing comp-cov-pkg_red");
+        assert!(window.try_find("comp-paste-pkg_red").is_some(), "missing comp-paste-pkg_red");
+        assert!(window.try_find("comp-del-pkg_red").is_some(), "missing comp-del-pkg_red");
         assert!(window.try_find("comp-pkg_blue").is_some(), "missing comp-pkg_blue");
+
+        // Settings -> Nexus package/cover/cache controls
+        app.update(cx, |state, cx| {
+            state.settings_subtab = SettingsTab::Nexus;
+            state.select_tab(NavTab::Settings, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("settings-nexus-group").is_some());
+        assert!(window.try_find("settings-nexus-gallery").is_some());
+        assert!(window.try_find("settings-nexus-autoclean").is_some());
+        assert!(window.try_find("settings-blur-nsfw").is_some());
+        assert!(window.try_find("settings-cover-fit").is_some());
+        assert!(window.try_find("settings-clear-nexus-cache").is_some());
+
+        app.update(cx, |state, cx| {
+            state.set_blur_nsfw_covers(true, cx);
+            state.set_cover_fit_mode("contain", cx);
+        });
+        let persisted_nx = core.load_ui_settings_sync();
+        assert!(persisted_nx.blur_nsfw_covers);
+        assert_eq!(persisted_nx.cover_fit_mode, "contain");
 
         // 4) Selective untracked adoption modal
         app.update(cx, |state, cx| {

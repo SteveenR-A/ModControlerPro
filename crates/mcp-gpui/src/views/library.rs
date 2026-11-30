@@ -145,6 +145,8 @@ impl ModControlerApp {
         let current_sort = self.library_sort;
         let current_view = self.view_mode;
         let hide_empty = self.hide_empty_categories;
+        let blur_nsfw = self.blur_nsfw_covers;
+        let curr_fit = self.cover_fit_mode.clone();
         let mod_sets = self.mod_sets.clone();
         let min_ctrl_h = px((32.0 * self.ui_scale).max(32.0));
         let ctrl_text_px = px(14.0 * self.ui_scale);
@@ -426,6 +428,50 @@ impl ModControlerApp {
                                                                             app.toggle_hide_empty_categories(cx);
                                                                         });
                                                                     }),
+                                                            );
+                                                        }
+
+                                                        {
+                                                            let e = options_entity.clone();
+                                                            menu = menu.item(
+                                                                PopupMenuItem::new("Difuminar portadas +18")
+                                                                    .checked(blur_nsfw)
+                                                                    .on_click(move |_, _, cx| {
+                                                                        e.update(cx, |app, cx| {
+                                                                            app.set_blur_nsfw_covers(
+                                                                                !app.blur_nsfw_covers,
+                                                                                cx,
+                                                                            );
+                                                                        });
+                                                                    }),
+                                                            );
+                                                        }
+                                                        {
+                                                            let e = options_entity.clone();
+                                                            let curr_fit_sub = curr_fit.clone();
+                                                            menu = menu.submenu(
+                                                                "Encuadre de portadas",
+                                                                window,
+                                                                cx,
+                                                                move |mut sub, _, _| {
+                                                                    for (mode_id, mode_lbl) in [
+                                                                        ("cover_top", "Superior (retratos)"),
+                                                                        ("cover", "Centrado"),
+                                                                        ("contain", "Ajustar completa"),
+                                                                    ] {
+                                                                        let ee = e.clone();
+                                                                        sub = sub.item(
+                                                                            PopupMenuItem::new(mode_lbl)
+                                                                                .checked(curr_fit_sub == mode_id)
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    ee.update(cx, |app, cx| {
+                                                                                        app.set_cover_fit_mode(mode_id, cx);
+                                                                                    });
+                                                                                }),
+                                                                        );
+                                                                    }
+                                                                    sub
+                                                                },
                                                             );
                                                         }
 
@@ -1042,11 +1088,23 @@ impl ModControlerApp {
                             for item in row {
                                 if !item.preview_hidden {
                                     if let Some(ref preview_path) = item.preview_image {
-                                        this.ensure_image_loaded(
-                                            preview_path,
-                                            item.preview_revision,
-                                            cx,
-                                        );
+                                        let key = mod_key(&item.category, &item.name);
+                                        if this.blur_nsfw_covers
+                                            && item.nexus_adult_content
+                                            && !this.revealed_nsfw_keys.contains(&key)
+                                        {
+                                            this.ensure_blurred_image_loaded(
+                                                preview_path,
+                                                item.preview_revision,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.ensure_image_loaded(
+                                                preview_path,
+                                                item.preview_revision,
+                                                cx,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1073,6 +1131,7 @@ impl ModControlerApp {
                                             &categories_owned,
                                             ex,
                                             min_card_w,
+                                            card_w,
                                             cover_h,
                                             card_h,
                                             cx,
@@ -1091,12 +1150,14 @@ impl ModControlerApp {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_mod_card(
         &mut self,
         item: ModItem,
         categories: &[GameCategory],
         exceptions: &[ModExceptionState],
         min_card_w: f32,
+        card_w: f32,
         cover_h: f32,
         card_h: f32,
         cx: &mut Context<Self>,
@@ -1149,14 +1210,77 @@ impl ModControlerApp {
         let cm_path = mod_folder_path.clone();
         let cm_nexus_title = display_title.clone();
 
+        let is_nsfw_blurred = self.blur_nsfw_covers
+            && item.nexus_adult_content
+            && !self.revealed_nsfw_keys.contains(&key);
+        let key_reveal = key.clone();
         let cover_element: AnyElement = if !item.preview_hidden {
             if let Some(ref path) = item.preview_image {
-                match self.image_cache.get(path, preview_rev) {
-                    Some(ImageEntry::Ready(render_img)) => img(render_img.clone())
-                        .w_full()
-                        .h_full()
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
+                let entry = if is_nsfw_blurred {
+                    self.image_cache.get_blurred(path, preview_rev)
+                } else {
+                    self.image_cache.get(path, preview_rev)
+                };
+                match entry {
+                    Some(ImageEntry::Ready(render_img)) => {
+                        let base_img = Self::render_cover_img(
+                            render_img.clone(),
+                            card_w,
+                            cover_h,
+                            &self.cover_fit_mode,
+                        );
+                        if is_nsfw_blurred {
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(base_img)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(rgba(0x00000044))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(px(6.0))
+                                                .bg(rgba(0x000000b8))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(rgb(0xffffff))
+                                                        .child("+18"),
+                                                )
+                                                .when(show_cover_actions, |d| {
+                                                    d.child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "reveal-nsfw-{key_reveal}"
+                                                        )))
+                                                        .xsmall()
+                                                        .secondary()
+                                                        .label("Mostrar")
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.revealed_nsfw_keys
+                                                                .insert(key_reveal.clone());
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .into_any_element()
+                        } else {
+                            base_img
+                        }
+                    }
                     Some(ImageEntry::Failed(_err)) => {
                         let retry_p = preview_path_retry.clone().unwrap_or_default();
                         div()

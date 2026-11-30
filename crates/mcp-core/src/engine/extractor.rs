@@ -131,6 +131,120 @@ impl Extractor {
         None
     }
 
+fn strip_directory_prefix_entries(entries: Vec<String>) -> Vec<String> {
+    let normalized: Vec<String> = entries
+        .iter()
+        .map(|e| e.replace('\\', "/").trim_matches('/').to_string())
+        .collect();
+    entries
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, raw)| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+                return false;
+            }
+            let norm = &normalized[*idx];
+            if norm.is_empty() {
+                return false;
+            }
+            let prefix = format!("{norm}/");
+            !normalized
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != *idx && other.starts_with(&prefix))
+        })
+        .map(|(_, raw)| raw)
+        .collect()
+}
+
+fn parse_7z_slt_file_entries(stdout: &str, archive_path: &Path, safe_archive: &Path) -> Vec<String> {
+    let archive_raw = archive_path.to_string_lossy();
+    let safe_raw = safe_archive.to_string_lossy();
+    let has_separator = stdout.lines().any(|l| l.trim().starts_with("----------"));
+    let mut in_entries = !has_separator;
+
+    let mut entries = Vec::new();
+    let mut cur_path: Option<String> = None;
+    let mut cur_is_folder = false;
+    let mut cur_is_symlink = false;
+
+    let flush = |path: &mut Option<String>,
+                 is_folder: &mut bool,
+                 is_symlink: &mut bool,
+                 out: &mut Vec<String>| {
+        if let Some(p) = path.take() {
+            let trimmed = p.trim();
+            if !*is_folder
+                && !*is_symlink
+                && !trimmed.is_empty()
+                && !trimmed.ends_with('/')
+                && !trimmed.ends_with('\\')
+                && trimmed != archive_raw.as_ref()
+                && trimmed != safe_raw.as_ref()
+            {
+                out.push(trimmed.to_string());
+            }
+        }
+        *is_folder = false;
+        *is_symlink = false;
+    };
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !in_entries {
+            if trimmed.starts_with("----------") {
+                in_entries = true;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush(
+                &mut cur_path,
+                &mut cur_is_folder,
+                &mut cur_is_symlink,
+                &mut entries,
+            );
+            continue;
+        }
+        if let Some(path_val) = trimmed.strip_prefix("Path = ") {
+            if cur_path.is_some() {
+                flush(
+                    &mut cur_path,
+                    &mut cur_is_folder,
+                    &mut cur_is_symlink,
+                    &mut entries,
+                );
+            }
+            cur_path = Some(path_val.trim().to_string());
+        } else if let Some(folder_val) = trimmed.strip_prefix("Folder = ") {
+            if folder_val.trim() == "+" {
+                cur_is_folder = true;
+            }
+        } else if let Some(attr_val) = trimmed.strip_prefix("Attributes = ") {
+            let attrs = attr_val.trim();
+            if attrs.starts_with('D') || attrs.starts_with('d') {
+                cur_is_folder = true;
+            }
+            if attrs.starts_with('l') {
+                cur_is_symlink = true;
+            }
+        } else if let Some(sym_val) = trimmed.strip_prefix("Symbolic Link = ") {
+            if !sym_val.trim().is_empty() {
+                cur_is_symlink = true;
+            }
+        }
+    }
+    flush(
+        &mut cur_path,
+        &mut cur_is_folder,
+        &mut cur_is_symlink,
+        &mut entries,
+    );
+
+    Self::strip_directory_prefix_entries(entries)
+}
+
     pub fn list_archive_entries(archive_path: &Path) -> Result<Vec<String>, AppError> {
         let ext = archive_path
             .extension()
@@ -144,9 +258,11 @@ impl Extractor {
             let mut entries = Vec::new();
             for i in 0..archive.len() {
                 let entry = archive.by_index(i)?;
-                entries.push(entry.name()?.into_owned());
+                if !entry.is_dir() {
+                    entries.push(entry.name()?.into_owned());
+                }
             }
-            return Ok(entries);
+            return Ok(Self::strip_directory_prefix_entries(entries));
         }
 
         if ext == "7z" {
@@ -155,12 +271,14 @@ impl Extractor {
                 archive_path,
                 "",
                 |entry, _reader, _dest| {
-                    entries.push(entry.name().to_string());
+                    if !entry.is_directory() {
+                        entries.push(entry.name().to_string());
+                    }
                     Ok(true)
                 },
             )
             .map_err(|e| AppError::Archive(format!("Error leyendo 7z: {}", e)))?;
-            return Ok(entries);
+            return Ok(Self::strip_directory_prefix_entries(entries));
         }
 
         let safe_archive = safe_archive_arg(archive_path);
@@ -173,17 +291,11 @@ impl Extractor {
 
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                let mut entries = Vec::new();
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    if let Some(path_val) = trimmed.strip_prefix("Path = ") {
-                        let p = path_val.trim();
-                        if !p.is_empty() && p != archive_path.to_string_lossy() && p != safe_archive.to_string_lossy() {
-                            entries.push(p.to_string());
-                        }
-                    }
-                }
-                return Ok(entries);
+                return Ok(Self::parse_7z_slt_file_entries(
+                    &stdout,
+                    archive_path,
+                    &safe_archive,
+                ));
             }
         }
 
@@ -201,7 +313,7 @@ impl Extractor {
                         .filter(|line| !line.is_empty() && !line.ends_with('/'))
                         .map(ToString::to_string)
                         .collect();
-                    return Ok(entries);
+                    return Ok(Self::strip_directory_prefix_entries(entries));
                 }
             }
             return Err(AppError::Archive(
@@ -398,24 +510,24 @@ impl Extractor {
         }
         if ext == "zip" {
             let mut archive = zip::ZipArchive::new(File::open(archive_path)?)?;
-            for (mapping, staged, _) in &outputs {
-                let mut index = None;
-                for i in 0..archive.len() {
-                    let entry = archive.by_index(i)?;
-                    if entry.name()?.replace('\\', "/") == mapping.internal_path.replace('\\', "/")
-                    {
-                        index = Some(i);
-                        break;
-                    }
+            let mut index_by_name = std::collections::HashMap::with_capacity(archive.len());
+            for i in 0..archive.len() {
+                let entry = archive.by_index(i)?;
+                if entry.is_dir() {
+                    continue;
                 }
-                let index = index.ok_or_else(|| {
+                index_by_name.insert(entry.name()?.replace('\\', "/"), i);
+            }
+            for (mapping, staged, _) in &outputs {
+                let norm_key = mapping.internal_path.replace('\\', "/");
+                let index = *index_by_name.get(&norm_key).ok_or_else(|| {
                     AppError::Archive(format!("Entrada no encontrada: {}", mapping.internal_path))
                 })?;
                 let mut entry = archive.by_index(index)?;
                 fs::create_dir_all(staged.parent().unwrap())?;
                 let mut out_file = File::create(staged)?;
                 copy_bounded(&mut entry, &mut out_file, max_file_bytes, &mut remaining_total)?;
-                extracted.insert(mapping.internal_path.replace('\\', "/"));
+                extracted.insert(norm_key);
             }
         } else if ext == "7z" {
             let mut limit_err: Option<AppError> = None;
@@ -423,6 +535,9 @@ impl Extractor {
                 archive_path,
                 staging.path(),
                 |entry, reader, _| {
+                    if entry.is_directory() {
+                        return Ok(true);
+                    }
                     let name = entry.name().replace('\\', "/");
                     for (mapping, staged, _) in &outputs {
                         if name == mapping.internal_path.replace('\\', "/") {
@@ -603,7 +718,12 @@ impl Extractor {
         }
         let mut files = Vec::new();
         for (_, staged, target) in outputs {
-            atomic_copy(&staged, &target)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if fs::rename(&staged, &target).is_err() {
+                atomic_copy(&staged, &target)?;
+            }
             files.push(target);
         }
         Ok(files)
@@ -726,5 +846,70 @@ mod security_tests {
         )
         .expect_err("expected zip bomb cap rejection");
         assert!(err_limit.to_string().contains("límite"));
+    }
+
+    #[test]
+    fn parse_7z_slt_skips_directories_symlinks_and_header() {
+        let archive_path = Path::new("/tmp/mod.rar");
+        let safe_archive = Path::new("/tmp/mod.rar");
+        let stdout = "\
+7-Zip [64] 17.05 : Copyright (c) 1999-2021 Igor Pavlov
+Listing archive: /tmp/mod.rar
+
+--
+Path = /tmp/mod.rar
+Type = Rar5
+Physical Size = 52400000
+
+----------
+Path = SrPoolStrange Eve Viessa Hot Springs
+Folder = +
+Attributes = drwxr-xr-x
+
+Path = SrPoolStrange Eve Viessa Hot Springs/Nested
+Attributes = D
+
+Path = SrPoolStrange Eve Viessa Hot Springs/Nested/bad_link
+Symbolic Link = /etc/passwd
+Attributes = lrwxrwxrwx
+
+Path = SrPoolStrange Eve Viessa Hot Springs/mod_P.pak
+Folder = -
+Size = 1024
+Attributes = A
+
+Path = SrPoolStrange Eve Viessa Hot Springs/mod_P.ucas
+Size = 2048
+";
+        let entries = Extractor::parse_7z_slt_file_entries(stdout, archive_path, safe_archive);
+        assert_eq!(
+            entries,
+            vec![
+                "SrPoolStrange Eve Viessa Hot Springs/mod_P.pak".to_string(),
+                "SrPoolStrange Eve Viessa Hot Springs/mod_P.ucas".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_archive_entries_skips_zip_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("with_dirs.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.add_directory("SrPoolStrange Eve Viessa Hot Springs/", opts)
+                .unwrap();
+            zw.start_file("SrPoolStrange Eve Viessa Hot Springs/mod_P.pak", opts)
+                .unwrap();
+            zw.write_all(b"pak").unwrap();
+            zw.finish().unwrap();
+        }
+        let entries = Extractor::list_archive_entries(&zip_path).unwrap();
+        assert_eq!(
+            entries,
+            vec!["SrPoolStrange Eve Viessa Hot Springs/mod_P.pak".to_string()]
+        );
     }
 }

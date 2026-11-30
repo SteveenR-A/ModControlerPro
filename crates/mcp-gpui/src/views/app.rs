@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mcp_core::engine::adoption::UntrackedModGroup;
@@ -28,7 +28,7 @@ use mcp_core::{ActivityEntry, AppCore, GameImagesInfo, ReshadeBlackScreenStatus,
 
 use crate::state::images::{
     decode_blurred_image_blocking, decode_local_image_blocking, is_thumbnail_image_usable,
-    GpuImageCache, ImageCacheKey, ImageEntry,
+    GpuImageCache, ImageCacheBucket, ImageCacheKey, ImageEntry,
 };
 use crate::state::library::{
     filter_library, filter_library_stable, load_game_bundle_parts, mod_key, plural,
@@ -55,12 +55,48 @@ pub enum UndoAction {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastAction {
+    Undo(UndoAction),
+    OpenUrl {
+        label: String,
+        url: String,
+    },
+    OpenNexusMod {
+        label: String,
+        domain: String,
+        mod_id: u64,
+    },
+    SwitchTab {
+        label: String,
+        tab: NavTab,
+    },
+    CopyText {
+        label: String,
+        text: String,
+    },
+}
+
+impl ToastAction {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Undo(_) => "Deshacer",
+            Self::OpenUrl { label, .. }
+            | Self::OpenNexusMod { label, .. }
+            | Self::SwitchTab { label, .. }
+            | Self::CopyText { label, .. } => label.as_str(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ToastItem {
     pub id: u64,
     pub level: String,
+    pub title: Option<String>,
     pub message: String,
-    pub undo: Option<UndoAction>,
+    pub count: usize,
+    pub action: Option<ToastAction>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,9 +189,11 @@ pub struct ModControlerApp {
     pub custom_mod_folder_input: Entity<InputState>,
     pub steam_search_input: Entity<InputState>,
     pub nexus_search_input: Entity<InputState>,
+    pub nexus_domain_input: Entity<InputState>,
     pub nexus_api_key_input: Entity<InputState>,
 
     pub nexus_account: Option<NexusAccountInfo>,
+    pub nexus_domain_resolving: bool,
     pub nexus_sort: NexusSort,
     pub nexus_include_adult: bool,
     pub nexus_results: Vec<NexusModSummary>,
@@ -175,6 +213,13 @@ pub struct ModControlerApp {
     pub nexus_browse_seq: u64,
     pub nexus_installing_file_id: Option<u64>,
     pub nexus_install_name_mode: mcp_core::services::NexusInstallNameMode,
+    pub nexus_group_by_mod_id: bool,
+    pub nexus_save_gallery: bool,
+    pub nexus_auto_clean_downloads: bool,
+    pub blur_nsfw_covers: bool,
+    pub cover_fit_mode: String,
+    pub revealed_nsfw_keys: HashSet<String>,
+    pub nexus_cache_bytes: u64,
     pub nexus_checking_updates: bool,
 
     pub downloads: Vec<DownloadTask>,
@@ -193,6 +238,7 @@ pub struct ModControlerApp {
     pub request_tracker: GameRequestTracker,
     pub grid_scroll_handle: UniformListScrollHandle,
     pub list_scroll_handle: UniformListScrollHandle,
+    pub nexus_scroll_epoch: u64,
 
     pub active_overlay: Option<ActiveOverlay>,
     pub import_review: Option<ImportReviewState>,
@@ -256,6 +302,7 @@ impl ModControlerApp {
         let custom_mod_folder_input = cx.new(|cx| InputState::new(window, cx).placeholder("Carpeta destino de mods (ej. mods)"));
         let steam_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar juegos de Steam por nombre o ruta..."));
         let nexus_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar en Nexus Mods por nombre..."));
+        let nexus_domain_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ej: darksouls2 o URL de nexusmods.com"));
         let nexus_api_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("Pega aquí tu Personal API Key (sección inferior en Nexus → API Keys)...").masked(true));
         let nexus_account = core.nexus_get_account_sync();
 
@@ -285,6 +332,8 @@ impl ModControlerApp {
 
         let ui_scale = mcp_core::services::sanitize_ui_scale(settings.ui_scale);
         let reduce_motion = settings.reduce_motion;
+        let nexus_cache_bytes = core.nexus_cache_size_bytes_sync();
+        let cover_fit_mode = mcp_core::services::sanitize_cover_fit_mode(&settings.cover_fit_mode);
         cx.set_reduce_motion(reduce_motion);
         let mut app = Self {
             core: core.clone(),
@@ -332,8 +381,10 @@ impl ModControlerApp {
             custom_mod_folder_input,
             steam_search_input,
             nexus_search_input,
+            nexus_domain_input,
             nexus_api_key_input,
             nexus_account,
+            nexus_domain_resolving: false,
             nexus_sort: NexusSort::Endorsements,
             nexus_include_adult: false,
             nexus_results: Vec::new(),
@@ -353,6 +404,13 @@ impl ModControlerApp {
             nexus_browse_seq: 0,
             nexus_installing_file_id: None,
             nexus_install_name_mode: mcp_core::services::NexusInstallNameMode::ModAndFile,
+            nexus_group_by_mod_id: settings.nexus_group_by_mod_id,
+            nexus_save_gallery: settings.nexus_save_gallery,
+            nexus_auto_clean_downloads: settings.nexus_auto_clean_downloads,
+            blur_nsfw_covers: settings.blur_nsfw_covers,
+            cover_fit_mode,
+            revealed_nsfw_keys: HashSet::new(),
+            nexus_cache_bytes,
             nexus_checking_updates: false,
             downloads: Vec::new(),
             download_progress: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -368,6 +426,7 @@ impl ModControlerApp {
             request_tracker,
             grid_scroll_handle: UniformListScrollHandle::new(),
             list_scroll_handle: UniformListScrollHandle::new(),
+            nexus_scroll_epoch: 0,
             active_overlay: None,
             import_review: None,
             activation_queue: Vec::new(),
@@ -378,6 +437,7 @@ impl ModControlerApp {
                 steam_scanning: false,
                 steam_importing: false,
                 steam_games: Vec::new(),
+                last_import_notice: None,
             },
             vortex_items: Vec::new(),
             vortex_loading: false,
@@ -574,8 +634,130 @@ impl ModControlerApp {
             ui_scale: self.ui_scale,
             reduce_motion: self.reduce_motion,
             hide_empty_categories: self.hide_empty_categories,
+            nexus_group_by_mod_id: self.nexus_group_by_mod_id,
+            nexus_save_gallery: self.nexus_save_gallery,
+            nexus_auto_clean_downloads: self.nexus_auto_clean_downloads,
+            blur_nsfw_covers: self.blur_nsfw_covers,
+            cover_fit_mode: self.cover_fit_mode.clone(),
         };
         let _ = self.core.save_ui_settings_sync(&settings);
+    }
+
+    pub fn set_nexus_group_by_mod_id(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.nexus_group_by_mod_id = value;
+        self.persist_ui_settings();
+        cx.notify();
+    }
+
+    pub fn set_nexus_save_gallery(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.nexus_save_gallery = value;
+        self.persist_ui_settings();
+        cx.notify();
+    }
+
+    pub fn set_nexus_auto_clean_downloads(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.nexus_auto_clean_downloads = value;
+        self.persist_ui_settings();
+        cx.notify();
+    }
+
+    pub fn set_blur_nsfw_covers(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.blur_nsfw_covers = value;
+        self.persist_ui_settings();
+        cx.notify();
+    }
+
+    pub fn set_cover_fit_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.cover_fit_mode = mcp_core::services::sanitize_cover_fit_mode(mode);
+        self.persist_ui_settings();
+        cx.notify();
+    }
+
+    pub fn refresh_nexus_cache_size(&mut self, cx: &mut Context<Self>) {
+        self.nexus_cache_bytes = self.core.nexus_cache_size_bytes_sync();
+        cx.notify();
+    }
+
+    pub fn clear_nexus_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.clear_nexus_cache_sync() })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match res {
+                    Ok((files, bytes)) => {
+                        app.nexus_thumb_paths.clear();
+                        app.nexus_gallery_paths.clear();
+                        app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
+                        let mb = bytes as f64 / (1024.0 * 1024.0);
+                        app.notify_user(
+                            "success",
+                            format!("Caché de Nexus limpiada: {files} archivo(s), {mb:.1} MB liberados."),
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn render_cover_img(
+        render_img: Arc<RenderImage>,
+        container_w: f32,
+        container_h: f32,
+        fit_mode: &str,
+    ) -> AnyElement {
+        match fit_mode {
+            "contain" => img(render_img)
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            "cover" => img(render_img)
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            _ => {
+                let sz = render_img.size(0);
+                let img_w = sz.width.0 as f32;
+                let img_h = sz.height.0 as f32;
+                if img_w > 0.0 && img_h > 0.0 && container_w > 0.0 && container_h > 0.0 {
+                    let img_ratio = img_h / img_w;
+                    let box_ratio = container_h / container_w;
+                    if img_ratio > box_ratio * 1.05 {
+                        let scaled_h = container_w * img_ratio;
+                        return div()
+                            .w_full()
+                            .h_full()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .items_stretch()
+                            .justify_start()
+                            .child(
+                                img(render_img)
+                                    .w_full()
+                                    .h(px(scaled_h))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                            .into_any_element();
+                    }
+                }
+                img(render_img)
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            }
+        }
     }
 
     pub fn set_reduce_motion(&mut self, value: bool, cx: &mut Context<Self>) {
@@ -612,14 +794,14 @@ impl ModControlerApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(ref icon) = info.icon_path {
-            self.ensure_image_loaded(icon, rev, cx);
+            self.ensure_pinned_image_loaded(icon, rev, cx);
         }
         if let Some(ref capsule) = info.capsule_path {
-            self.ensure_image_loaded(capsule, rev, cx);
+            self.ensure_pinned_image_loaded(capsule, rev, cx);
         }
         if let Some(ref cover) = info.cover_path {
-            self.ensure_image_loaded(cover, rev, cx);
-            self.ensure_blurred_image_loaded(cover, rev, cx);
+            self.ensure_pinned_image_loaded(cover, rev, cx);
+            self.ensure_pinned_blurred_image_loaded(cover, rev, cx);
         }
     }
 
@@ -936,15 +1118,41 @@ impl ModControlerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        self.push_toast_rich(level, None, message, undo.map(ToastAction::Undo), window, cx);
+    }
+
+    pub fn push_toast_rich(
+        &mut self,
+        level: &str,
+        title: Option<String>,
+        message: impl Into<String>,
+        action: Option<ToastAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let msg = message.into();
         let level_owned = level.to_string();
+        if let Some(last) = self.toasts.last_mut() {
+            if last.level == level_owned
+                && last.title == title
+                && last.message == msg
+                && last.action == action
+            {
+                last.count = last.count.saturating_add(1);
+                cx.notify();
+                return;
+            }
+        }
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        let has_action = action.is_some();
         self.toasts.push(ToastItem {
             id,
             level: level_owned.clone(),
+            title: title.clone(),
             message: msg.clone(),
-            undo,
+            count: 1,
+            action,
         });
         if self.toasts.len() > 4 {
             let overflow = self.toasts.len() - 4;
@@ -952,12 +1160,21 @@ impl ModControlerApp {
         }
         let core = self.core.clone();
         let active_game_id = self.active_game_id.clone();
+        let activity_msg = match title {
+            Some(ref t) if !t.trim().is_empty() => format!("{t}: {msg}"),
+            _ => msg,
+        };
         cx.spawn_in(window, async move |this, cx| {
             let entries = cx
                 .background_executor()
                 .spawn(async move {
-                    let _ = core.record_activity_sync(active_game_id.clone(), &level_owned, msg);
-                    active_game_id.and_then(|gid| core.get_activity_sync(&gid).ok().map(|e| (gid, e)))
+                    let _ = core.record_activity_sync(
+                        active_game_id.clone(),
+                        &level_owned,
+                        activity_msg,
+                    );
+                    active_game_id
+                        .and_then(|gid| core.get_activity_sync(&gid).ok().map(|e| (gid, e)))
                 })
                 .await;
             if let Some((gid, entries)) = entries {
@@ -973,8 +1190,20 @@ impl ModControlerApp {
             }
         })
         .detach();
+        let timeout_secs = match level {
+            "error" => 11,
+            "warning" => 8,
+            _ => 5,
+        };
+        let timeout_secs = if has_action {
+            timeout_secs.max(9)
+        } else {
+            timeout_secs
+        };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(timeout_secs))
+                .await;
             let _ = this.update(cx, |app, cx| {
                 app.dismiss_toast(id, cx);
             });
@@ -991,7 +1220,14 @@ impl ModControlerApp {
         }
     }
 
-    pub fn execute_toast_undo(
+    pub fn dismiss_all_toasts(&mut self, cx: &mut Context<Self>) {
+        if !self.toasts.is_empty() {
+            self.toasts.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn execute_toast_action(
         &mut self,
         id: u64,
         window: &mut Window,
@@ -1002,9 +1238,36 @@ impl ModControlerApp {
         };
         let toast = self.toasts.remove(pos);
         cx.notify();
-        let Some(undo) = toast.undo else {
+        let Some(action) = toast.action else {
             return;
         };
+        match action {
+            ToastAction::Undo(undo) => self.run_undo_action(undo, window, cx),
+            ToastAction::OpenUrl { url, .. } => {
+                if let Err(e) = mcp_core::engine::platform::open_url(&url) {
+                    self.notify_user("error", e.to_string(), window, cx);
+                }
+            }
+            ToastAction::OpenNexusMod { domain, mod_id, .. } => {
+                self.select_tab(NavTab::Nexus, window, cx);
+                self.nexus_load_mod_detail(domain, mod_id, window, cx);
+            }
+            ToastAction::SwitchTab { tab, .. } => {
+                self.select_tab(tab, window, cx);
+            }
+            ToastAction::CopyText { text, .. } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.notify_user("info", "Copiado al portapapeles.", window, cx);
+            }
+        }
+    }
+
+    fn run_undo_action(
+        &mut self,
+        undo: UndoAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let core = self.core.clone();
         match undo {
             UndoAction::ToggleMod {
@@ -1099,6 +1362,8 @@ impl ModControlerApp {
             NavTab::Nexus => {
                 if self.nexus_results.is_empty() && !self.nexus_loading {
                     self.nexus_browse_game(true, window, cx);
+                } else {
+                    self.ensure_visible_nexus_thumbnails_loaded(cx);
                 }
             }
             NavTab::Vortex => self.load_vortex_downloads(window, cx),
@@ -1299,7 +1564,7 @@ impl ModControlerApp {
         revision: u64,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_image_loaded_variant(path, revision, false, cx);
+        self.ensure_image_loaded_variant(path, revision, false, ImageCacheBucket::Library, cx);
     }
 
     pub fn ensure_blurred_image_loaded(
@@ -1308,7 +1573,34 @@ impl ModControlerApp {
         revision: u64,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_image_loaded_variant(path, revision, true, cx);
+        self.ensure_image_loaded_variant(path, revision, true, ImageCacheBucket::Library, cx);
+    }
+
+    pub fn ensure_nexus_image_loaded(
+        &mut self,
+        path: &str,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_image_loaded_variant(path, revision, false, ImageCacheBucket::Nexus, cx);
+    }
+
+    pub fn ensure_pinned_image_loaded(
+        &mut self,
+        path: &str,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_image_loaded_variant(path, revision, false, ImageCacheBucket::Game, cx);
+    }
+
+    pub fn ensure_pinned_blurred_image_loaded(
+        &mut self,
+        path: &str,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_image_loaded_variant(path, revision, true, ImageCacheBucket::Game, cx);
     }
 
     fn ensure_image_loaded_variant(
@@ -1316,6 +1608,7 @@ impl ModControlerApp {
         path: &str,
         revision: u64,
         blurred: bool,
+        bucket: ImageCacheBucket,
         cx: &mut Context<Self>,
     ) {
         let key = ImageCacheKey {
@@ -1323,9 +1616,16 @@ impl ModControlerApp {
             revision,
             blurred,
         };
-        if self.image_cache.entries.contains_key(&key) {
-            self.image_cache.touch(&key);
-            return;
+        self.image_cache.set_bucket(key.clone(), bucket);
+        match self.image_cache.entries.get(&key) {
+            Some(ImageEntry::Ready(_)) | Some(ImageEntry::Loading) => {
+                self.image_cache.touch(&key);
+                return;
+            }
+            Some(ImageEntry::Failed(_)) => {
+                self.image_cache.entries.remove(&key);
+            }
+            None => {}
         }
         if self.image_cache.in_flight.contains(&key) {
             return;
@@ -1370,6 +1670,7 @@ impl ModControlerApp {
 
     pub fn open_game_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.game_selector_state.active_tab = GameSelectorTab::MyGames;
+        self.game_selector_state.last_import_notice = None;
         self.active_overlay = Some(ActiveOverlay::GameSelector);
         if self.game_selector_state.steam_games.is_empty()
             && !self.game_selector_state.steam_scanning
@@ -2196,6 +2497,139 @@ impl ModControlerApp {
             let _ = this.update_in(cx, |app, window, cx| match res {
                 Ok(_) => {
                     app.notify_user("success", "Portada de paquete actualizada.", window, cx);
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn paste_component_preview(
+        &mut self,
+        category: String,
+        mod_name: String,
+        component_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.paste_component_preview_sync(&game_id, &category, &mod_name, &component_id)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("success", "Portada de parte pegada desde portapapeles.", window, cx);
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_and_set_variant_preview(
+        &mut self,
+        category: String,
+        mod_name: String,
+        variant_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { mcp_core::AppCore::pick_image_file_sync(None) })
+                .await;
+            let Some(img_path) = picked else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.set_variant_preview_image_sync(
+                        &game_id,
+                        &category,
+                        &mod_name,
+                        &variant_id,
+                        &img_path,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("success", "Portada de variante actualizada.", window, cx);
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn paste_variant_preview(
+        &mut self,
+        category: String,
+        mod_name: String,
+        variant_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.paste_variant_preview_sync(&game_id, &category, &mod_name, &variant_id)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("success", "Portada de variante pegada.", window, cx);
+                    app.refresh_active_game(window, cx);
+                }
+                Err(e) => app.notify_user("error", e.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_mod_component(
+        &mut self,
+        category: String,
+        mod_name: String,
+        component_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    core.remove_mod_component_sync(&game_id, &category, &mod_name, &component_id)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match res {
+                Ok(_) => {
+                    app.notify_user("info", "Parte eliminada del paquete.", window, cx);
                     app.refresh_active_game(window, cx);
                 }
                 Err(e) => app.notify_user("error", e.to_string(), window, cx),
@@ -3035,71 +3469,157 @@ impl ModControlerApp {
             return None;
         }
         let theme = cx.theme().clone();
+        let show_clear_all = self.toasts.len() >= 2;
         Some(
             div()
                 .id("toast-stack")
                 .absolute()
                 .bottom(px(36.0))
                 .right(px(16.0))
-                .w(px((360.0 * self.ui_scale).min(420.0)))
+                .w(px((390.0 * self.ui_scale).min(450.0)))
                 .flex()
                 .flex_col()
                 .gap_2()
+                .when(show_clear_all, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                Button::new("toast-clear-all")
+                                    .xsmall()
+                                    .outline()
+                                    .label("Limpiar todo")
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.dismiss_all_toasts(cx);
+                                    })),
+                            ),
+                    )
+                })
                 .children(self.toasts.iter().map(|toast| {
-                    let (accent, icon) = match toast.level.as_str() {
-                        "error" => (self.palette.danger, IconName::CircleX),
-                        "warning" => (self.palette.warning, IconName::TriangleAlert),
-                        "success" => (self.palette.emerald, IconName::CircleCheck),
-                        _ => (self.palette.accent, IconName::Info),
+                    let (accent, icon, default_title) = match toast.level.as_str() {
+                        "error" => (self.palette.danger, IconName::CircleX, "Error"),
+                        "warning" => (self.palette.warning, IconName::TriangleAlert, "Aviso"),
+                        "success" => (self.palette.emerald, IconName::CircleCheck, "Éxito"),
+                        _ => (self.palette.accent, IconName::Info, "Información"),
                     };
+                    let title = toast
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(default_title)
+                        .to_string();
                     let toast_id = toast.id;
-                    let has_undo = toast.undo.is_some();
+                    let count = toast.count;
+                    let action_label = toast.action.as_ref().map(|a| a.label().to_string());
                     div()
                         .id(("toast-item", toast_id))
-                        .px_3()
-                        .py_2()
-                        .rounded(px(8.0))
+                        .rounded(px(9.0))
                         .bg(self.palette.bg_secondary)
                         .border_1()
-                        .border_color(accent.opacity(0.65))
+                        .border_color(accent.opacity(0.55))
                         .shadow_lg()
+                        .overflow_hidden()
                         .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .child(
-                            gpui_kit::component::Icon::new(icon)
-                                .size(px(15.0))
-                                .text_color(accent)
-                                .flex_shrink_0(),
-                        )
+                        .items_stretch()
+                        .child(div().w(px(4.0)).flex_shrink_0().bg(accent))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
-                                .text_color(theme.colors.foreground)
-                                .child(toast.message.clone()),
+                                .px_3()
+                                .py_2p5()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .w(px(20.0))
+                                                        .h(px(20.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(accent.opacity(0.16))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            gpui_kit::component::Icon::new(icon)
+                                                                .size(px(13.0))
+                                                                .text_color(accent),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_bold()
+                                                        .text_color(theme.colors.foreground)
+                                                        .child(title),
+                                                )
+                                                .when(count > 1, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py(px(1.0))
+                                                            .rounded(px(999.0))
+                                                            .bg(accent.opacity(0.2))
+                                                            .text_xs()
+                                                            .font_bold()
+                                                            .text_color(accent)
+                                                            .child(format!("x{count}")),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(("toast-close", toast_id))
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::X)
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.dismiss_toast(toast_id, cx);
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(toast.message.clone()),
+                                )
+                                .when_some(action_label, |this, label| {
+                                    this.child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .pt_0p5()
+                                            .child(
+                                                Button::new(("toast-action", toast_id))
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label(label)
+                                                    .on_click(cx.listener(
+                                                        move |app, _, window, cx| {
+                                                            app.execute_toast_action(
+                                                                toast_id, window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                }),
                         )
-                        .when(has_undo, |this| {
-                            this.child(
-                                Button::new(("toast-undo", toast_id))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Deshacer")
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.execute_toast_undo(toast_id, window, cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new(("toast-close", toast_id))
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::X)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.dismiss_toast(toast_id, cx);
-                                })),
-                        )
+                        .into_any_element()
                 }))
                 .into_any_element(),
         )

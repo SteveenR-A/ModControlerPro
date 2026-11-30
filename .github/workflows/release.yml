@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.4.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -57,14 +62,21 @@ jobs:
           cp "${{ matrix.bin-path }}" "dist-release/${{ matrix.target-name }}"
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             bundle="dist-release/mod-controler-pro-linux-x64-bundle"
-            mkdir -p "$bundle/scripts" "$bundle/assets/icons"
+            mkdir -p "$bundle/icons"
             cp "${{ matrix.bin-path }}" "$bundle/mod-controler-pro"
             chmod 755 "$bundle/mod-controler-pro"
             strip --strip-debug "$bundle/mod-controler-pro" || true
-            cp scripts/install-linux.sh scripts/run-installed-linux.sh "$bundle/scripts/"
-            cp assets/icons/32x32.png assets/icons/64x64.png assets/icons/128x128.png assets/icons/icon.png "$bundle/assets/icons/"
+            cp scripts/run-installed-linux.sh "$bundle/run-installed-linux.sh"
+            chmod 755 "$bundle/run-installed-linux.sh"
+            cp scripts/install.sh "$bundle/update.sh"
+            chmod 755 "$bundle/update.sh"
+            cp assets/icons/32x32.png assets/icons/64x64.png assets/icons/128x128.png assets/icons/icon.png "$bundle/icons/"
             tar -C "$bundle" -czf "dist-release/mod-controler-pro-linux-x64.tar.gz" .
             rm -rf "$bundle"
+            (cd dist-release && sha256sum "mod-controler-pro-linux-x64.tar.gz" > "mod-controler-pro-linux-x64.tar.gz.sha256")
+            (cd dist-release && sha256sum "${{ matrix.target-name }}" > "${{ matrix.target-name }}.sha256")
+          else
+            (cd dist-release && sha256sum "${{ matrix.target-name }}" > "${{ matrix.target-name }}.sha256")
           fi
 
       - name: Resolve Release Tag
@@ -73,8 +85,11 @@ jobs:
         run: |
           if [[ "${{ github.ref_name }}" == v* ]]; then
             tag="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            tag="${{ inputs.tag }}"
           else
-            tag="v1.3.1"
+            ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/mcp-gpui/Cargo.toml | head -n1)
+            tag="v${ver:-1.4.0}"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -89,9 +104,19 @@ jobs:
           body: |
             ## Mod Controler Pro ${{ steps.release_tag.outputs.tag }} (Native Rust + GPUI)
 
+            ### Instalación rápida en Linux (sin compilar):
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/SteveenR-A/ModControlerPro/master/scripts/install.sh | bash
+            ```
+            Actualización posterior desde terminal:
+            ```bash
+            mcp-update
+            ```
+
             ### Novedades:
-            - Nueva interfaz nativa acelerada por GPU con **GPUI** (`mcp-gpui`) e inspiración minimalista estilo Zed.
-            - Núcleo desacoplado (`mcp-core`) con Safe Vanilla Reset atómico, adopción inversa, Steam detector, Vortex Bridge, ReShade Studio y diagnósticos.
-            - Paleta de comandos (`Ctrl+K`), Inspector lateral derecho, 12 temas dinámicos y decodificación de portadas GPU sin WebKitGTK.
+            - **Motor de recetas declarativas (TOML/JSON)** con soporte para reglas por mod (`mod_overrides`), dependencias automáticas (`dependencies`) y sincronización desde [`SteveenR-A/ModControlerPro-Recipes`](https://github.com/SteveenR-A/ModControlerPro-Recipes).
+            - **Redirección automática de dependencias faltantes** al descargar desde Nexus Mods.
+            - **Notificaciones mejoradas** con barra de severidad, deduplicación (`xN`) y acciones rápidas.
+            - **Instalador `curl` + `mcp-update`** con verificación SHA-256, rollback atómico y timer opcional.
           draft: false
           prerelease: false

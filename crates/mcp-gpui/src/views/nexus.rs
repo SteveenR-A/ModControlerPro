@@ -6,19 +6,21 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use mcp_core::engine::catalog::{ModComponent, ModItem};
 use mcp_core::engine::nexus::{
     format_nexus_iso_date, format_nexus_version, format_unix_date, is_nxm_protocol_registered,
     is_version_newer, NexusModDetail, NexusModFile, NexusModSummary, NexusSort,
 };
 use mcp_core::engine::profiles::GameProfile;
 use mcp_core::engine::vortex::{nexus_mods_url_for_profile, NxmLink};
-use mcp_core::services::NexusInstallNameMode;
+use mcp_core::services::{NexusInstallNameMode, NexusInstallOptions, NexusInstallOutcome};
 
 use crate::state::images::ImageEntry;
-use crate::views::app::{ModControlerApp, NavTab, NexusDetailTab, SettingsTab};
+use crate::views::app::{ModControlerApp, NavTab, NexusDetailTab, SettingsTab, ToastAction};
 use crate::views::downloads::{DownloadRetrySource, DownloadStatus, DownloadTask};
 
 fn nexus_thumb_key(domain: &str, mod_id: u64) -> (String, u64) {
@@ -39,6 +41,54 @@ fn next_nexus_name_mode(mode: NexusInstallNameMode) -> NexusInstallNameMode {
         NexusInstallNameMode::FileOnly => NexusInstallNameMode::ModOnly,
         NexusInstallNameMode::ModOnly => NexusInstallNameMode::ModAndFile,
     }
+}
+
+fn nexus_group_mode_label(grouped: bool) -> &'static str {
+    if grouped {
+        "Modo: Paquete"
+    } else {
+        "Modo: Tarjeta separada"
+    }
+}
+
+fn find_installed_nexus_file<'a>(
+    mods: &'a [ModItem],
+    file_id: u64,
+) -> Option<(&'a ModItem, Option<&'a ModComponent>)> {
+    for m in mods {
+        if let Some(comp) = m.components.iter().find(|c| c.nexus_file_id == Some(file_id)) {
+            return Some((m, Some(comp)));
+        }
+        if m.nexus_file_id == Some(file_id) {
+            return Some((m, None));
+        }
+    }
+    None
+}
+
+fn format_nexus_outcome_msg(outcome: &NexusInstallOutcome, file_label: &str) -> String {
+    let item = &outcome.item;
+    let mut msg = if outcome.added_to_package {
+        format!(
+            "Añadido '{}' al paquete '{}' en [{}].",
+            file_label, item.name, item.category
+        )
+    } else if outcome.updated_existing {
+        format!("'{}' actualizado en [{}].", item.name, item.category)
+    } else if outcome.cover_applied && outcome.gallery_saved > 0 {
+        format!(
+            "'{}' instalado en [{}] con portada (+{} capturas).",
+            item.name, item.category, outcome.gallery_saved
+        )
+    } else if outcome.cover_applied {
+        format!("'{}' instalado en [{}] con portada.", item.name, item.category)
+    } else {
+        format!("'{}' instalado en [{}] (sin portada).", item.name, item.category)
+    };
+    if outcome.reused_cached_download {
+        msg.push_str(" (archivo local reutilizado)");
+    }
+    msg
 }
 
 fn format_nexus_size(bytes: u64) -> String {
@@ -64,6 +114,10 @@ fn format_compact_count(count: u64) -> String {
 }
 
 impl ModControlerApp {
+    pub fn reset_nexus_scroll(&mut self) {
+        self.nexus_scroll_epoch = self.nexus_scroll_epoch.wrapping_add(1);
+    }
+
     pub fn open_nexus_explorer_with_query(
         &mut self,
         query: Option<String>,
@@ -76,6 +130,185 @@ impl ModControlerApp {
         }
         self.current_tab = NavTab::Nexus;
         self.nexus_browse_game(true, window, cx);
+    }
+
+    pub fn nexus_auto_resolve_domain(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.nexus_domain_resolving {
+            return;
+        }
+        self.nexus_domain_resolving = true;
+        cx.notify();
+        let core = self.core.clone();
+        let rt = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move {
+                        core.resolve_and_save_game_nexus_domain(&game_id).await
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.nexus_domain_resolving = false;
+                match res {
+                    Ok(Some(prof)) => {
+                        let dom = prof.nexus_domain.as_deref().unwrap_or_default();
+                        app.notify_user(
+                            "success",
+                            format!("Dominio Nexus detectado para '{}': {dom}", prof.name),
+                            window,
+                            cx,
+                        );
+                        app.reload_games_and_refresh(window, cx);
+                        app.nexus_browse_game(true, window, cx);
+                    }
+                    Ok(None) => {
+                        app.notify_user(
+                            "warning",
+                            "No se pudo detectar automáticamente. Busca el juego en nexusmods.com y pega el dominio o URL.",
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(e) => app.notify_user("error", e.to_string(), window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn nexus_save_manual_domain(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.nexus_domain_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.notify_user(
+                "warning",
+                "Escribe o pega el dominio (ej. darksouls2) o la URL de nexusmods.com.",
+                window,
+                cx,
+            );
+            return;
+        }
+        match self.core.set_game_nexus_domain_sync(&game_id, Some(raw)) {
+            Ok(prof) => {
+                let dom = prof.nexus_domain.as_deref().unwrap_or_default().to_string();
+                let input = self.nexus_domain_input.clone();
+                input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.notify_user(
+                    "success",
+                    format!("Dominio Nexus guardado para '{}': {dom}", prof.name),
+                    window,
+                    cx,
+                );
+                self.reload_games_and_refresh(window, cx);
+                self.nexus_browse_game(true, window, cx);
+            }
+            Err(e) => self.notify_user("error", e.to_string(), window, cx),
+        }
+    }
+
+    #[inline(never)]
+    fn render_nexus_missing_domain(
+        &self,
+        game: &GameProfile,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let web_url = nexus_mods_url_for_profile(Some(game), None);
+        let game_id_auto = game.id.clone();
+        let game_id_save = game.id.clone();
+        let resolving = self.nexus_domain_resolving;
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_8()
+            .child(
+                Icon::new(IconName::Globe)
+                    .size_8()
+                    .text_color(theme.colors.muted_foreground),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .child(format!("'{}' no tiene dominio Nexus configurado", game.name)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.colors.muted_foreground)
+                    .child("Puedes detectarlo automáticamente o pegar el dominio/URL de Nexus Mods para este juego."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("nexus-auto-detect-domain")
+                            .small()
+                            .primary()
+                            .disabled(resolving)
+                            .icon(IconName::Search)
+                            .label(if resolving {
+                                "Buscando..."
+                            } else {
+                                "Detectar automáticamente en Nexus"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.nexus_auto_resolve_domain(game_id_auto.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("nexus-missing-domain-web")
+                            .small()
+                            .outline()
+                            .icon(IconName::ExternalLink)
+                            .label("Buscar en nexusmods.com")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let _ = mcp_core::engine::platform::open_url(&web_url);
+                                let _ = (this, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(460.0))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.nexus_domain_input).small()),
+                    )
+                    .child(
+                        Button::new("nexus-save-manual-domain")
+                            .small()
+                            .outline()
+                            .label("Guardar dominio")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.nexus_save_manual_domain(game_id_save.clone(), window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub fn nexus_browse_game(
@@ -103,6 +336,7 @@ impl ModControlerApp {
         let game_id = game.id.clone();
 
         self.nexus_browse_seq = self.nexus_browse_seq.wrapping_add(1);
+        self.reset_nexus_scroll();
         let req_seq = self.nexus_browse_seq;
         self.nexus_loading = true;
         self.nexus_error = None;
@@ -135,6 +369,7 @@ impl ModControlerApp {
                         app.nexus_total_count = page.total_count;
                         app.nexus_results = page.items.clone();
                         app.nexus_error = None;
+                        app.reset_nexus_scroll();
                         app.prefetch_nexus_thumbnails(&page.items, window, cx);
                     }
                     Err(e) => {
@@ -147,6 +382,23 @@ impl ModControlerApp {
         .detach();
     }
 
+    pub fn ensure_visible_nexus_thumbnails_loaded(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self
+            .nexus_results
+            .iter()
+            .filter_map(|item| {
+                let key = nexus_thumb_key(&item.game_domain, item.mod_id);
+                self.nexus_thumb_paths
+                    .get(&key)
+                    .filter(|p| std::path::Path::new(p).is_file())
+                    .cloned()
+            })
+            .collect();
+        for path in paths {
+            self.ensure_nexus_image_loaded(&path, 0, cx);
+        }
+    }
+
     fn prefetch_nexus_thumbnails(
         &mut self,
         items: &[NexusModSummary],
@@ -156,8 +408,12 @@ impl ModControlerApp {
         let mut to_fetch = Vec::new();
         for item in items {
             let key = nexus_thumb_key(&item.game_domain, item.mod_id);
-            if self.nexus_thumb_paths.contains_key(&key) {
-                continue;
+            if let Some(existing_path) = self.nexus_thumb_paths.get(&key).cloned() {
+                if std::path::Path::new(&existing_path).is_file() {
+                    self.ensure_nexus_image_loaded(&existing_path, 0, cx);
+                    continue;
+                }
+                self.nexus_thumb_paths.remove(&key);
             }
             let Some(url) = item
                 .thumbnail_url
@@ -209,7 +465,7 @@ impl ModControlerApp {
 
             while let Some((thumb_key, path_str)) = rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
-                    app.ensure_image_loaded(&path_str, 0, cx);
+                    app.ensure_nexus_image_loaded(&path_str, 0, cx);
                     app.nexus_thumb_paths.insert(thumb_key, path_str);
                     cx.notify();
                 });
@@ -303,7 +559,7 @@ impl ModControlerApp {
                                     .detach();
                                 while let Some((u, p)) = rx.recv().await {
                                     let _ = this2.update(cx2, |a, cx| {
-                                        a.ensure_image_loaded(&p, 1, cx);
+                                        a.ensure_nexus_image_loaded(&p, 1, cx);
                                         a.nexus_gallery_paths.insert(u, p);
                                         cx.notify();
                                     });
@@ -325,6 +581,94 @@ impl ModControlerApp {
         .detach();
     }
 
+    pub fn check_and_redirect_missing_dependencies(
+        &mut self,
+        mod_name: &str,
+        nexus_mod_id: Option<u64>,
+        file_names: &[String],
+        nexus_requirements: &[mcp_core::engine::nexus::NexusModRequirement],
+        open_in_browser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        let missing = self.core.find_missing_dependencies_sync(
+            &game_id,
+            mod_name,
+            nexus_mod_id,
+            file_names,
+            nexus_requirements,
+        );
+        if missing.is_empty() {
+            return;
+        }
+        let names = missing
+            .iter()
+            .map(|d| d.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let primary_action = missing.iter().find_map(|d| {
+            if let (Some(domain), Some(id)) = (d.nexus_domain.clone(), d.nexus_mod_id) {
+                Some(ToastAction::OpenNexusMod {
+                    label: format!("Ir a {}", d.name),
+                    domain,
+                    mod_id: id,
+                })
+            } else {
+                d.url.clone().map(|url| ToastAction::OpenUrl {
+                    label: format!("Abrir {}", d.name),
+                    url,
+                })
+            }
+        });
+
+        let mut redirected_count = 0usize;
+        for dep in missing.iter().take(3) {
+            if open_in_browser {
+                if let Some(ref url) = dep.url {
+                    if mcp_core::engine::platform::open_url(url).is_ok() {
+                        redirected_count += 1;
+                    }
+                }
+            } else if !dep.is_nexus {
+                if let Some(ref url) = dep.url {
+                    if mcp_core::engine::platform::open_url(url).is_ok() {
+                        redirected_count += 1;
+                    }
+                }
+            }
+        }
+        if !open_in_browser {
+            if let Some(first_nx) = missing
+                .iter()
+                .find(|d| d.nexus_domain.is_some() && d.nexus_mod_id.is_some())
+            {
+                if let (Some(domain), Some(id)) =
+                    (first_nx.nexus_domain.clone(), first_nx.nexus_mod_id)
+                {
+                    self.nexus_load_mod_detail(domain, id, window, cx);
+                    redirected_count += 1;
+                }
+            }
+        }
+
+        let extra = if redirected_count > 0 {
+            " Se abrieron automáticamente para iniciar su descarga."
+        } else {
+            ""
+        };
+        self.push_toast_rich(
+            "warning",
+            Some(format!("Requisitos faltantes ({})", missing.len())),
+            format!("'{mod_name}' requiere: {names}.{extra}"),
+            primary_action,
+            window,
+            cx,
+        );
+    }
+
     pub fn nexus_install_file(
         &mut self,
         detail: NexusModDetail,
@@ -332,17 +676,53 @@ impl ModControlerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.nexus_install_file_with_cache(detail, file, true, window, cx);
+    }
+
+    pub fn nexus_install_file_with_cache(
+        &mut self,
+        detail: NexusModDetail,
+        file: NexusModFile,
+        reuse_cached_download: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(game_id) = self.active_game_id.clone() else {
             return;
         };
+        self.check_and_redirect_missing_dependencies(
+            &detail.summary.name,
+            Some(detail.summary.mod_id),
+            &[file.file_name.clone(), file.name.clone()],
+            &detail.requirements,
+            false,
+            window,
+            cx,
+        );
         let core = self.core.clone();
         let rt = self.runtime.clone();
         let mod_name = detail.summary.name.clone();
+        let file_label = file.name.clone();
         let task_id = self.next_download_id;
         self.next_download_id += 1;
         let file_id = file.file_id;
         let dl_progress = self.download_progress.clone();
-        let name_mode = self.nexus_install_name_mode;
+        let preferred_cover_url = (self.nexus_gallery_index > 0)
+            .then(|| detail.gallery_urls.get(self.nexus_gallery_index).cloned())
+            .flatten();
+        let has_cached = reuse_cached_download
+            && self
+                .core
+                .find_cached_nexus_download(detail.summary.mod_id, &file)
+                .is_some();
+        let install_opts = NexusInstallOptions {
+            name_mode: self.nexus_install_name_mode,
+            group_by_mod_id: self.nexus_group_by_mod_id,
+            preferred_cover_url,
+            save_gallery_images: self.nexus_save_gallery,
+            auto_clean_download: self.nexus_auto_clean_downloads,
+            reuse_cached_download,
+        };
         let total_hint = (file.size_bytes > 0).then_some(file.size_bytes);
 
         self.downloads.insert(
@@ -351,9 +731,13 @@ impl ModControlerApp {
                 id: task_id,
                 mod_name: mod_name.clone(),
                 file_name: file.file_name.clone(),
-                bytes_downloaded: 0,
+                bytes_downloaded: if has_cached { total_hint.unwrap_or(0) } else { 0 },
                 total_bytes: total_hint,
-                stage_label: "En cola...".to_string(),
+                stage_label: if has_cached {
+                    "Usando archivo local...".to_string()
+                } else {
+                    "En cola...".to_string()
+                },
                 status: DownloadStatus::Queued,
                 error: None,
                 retry_source: Some(DownloadRetrySource::NexusFile {
@@ -364,7 +748,11 @@ impl ModControlerApp {
             },
         );
         self.nexus_installing_file_id = Some(file_id);
-        self.active_operation = Some(format!("Descargando {}...", mod_name));
+        self.active_operation = Some(if has_cached {
+            format!("Instalando {} desde caché local...", mod_name)
+        } else {
+            format!("Descargando {}...", mod_name)
+        });
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -373,13 +761,13 @@ impl ModControlerApp {
                 .background_executor()
                 .spawn(async move {
                     rt.block_on(async move {
-                        core.nexus_install_mod_file_with_options(
+                        core.nexus_install_mod_file_detailed(
                             &game_id,
                             &detail,
                             &file,
                             None,
                             None,
-                            name_mode,
+                            &install_opts,
                             |dl, total, stage| {
                                 if let Ok(mut map) = dl_ref.lock() {
                                     map.insert(task_id, (dl, total.or(total_hint), stage.to_string()));
@@ -400,18 +788,23 @@ impl ModControlerApp {
                     app.nexus_installing_file_id = None;
                 }
                 app.active_operation = None;
+                app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
                 match res {
-                    Ok(item) => {
+                    Ok(outcome) => {
                         if let Some(task) = app.downloads.iter_mut().find(|d| d.id == task_id) {
                             task.status = DownloadStatus::Completed;
-                            task.stage_label = format!("Instalado en [{}]", item.category);
+                            task.stage_label = if outcome.added_to_package {
+                                format!("Añadido a paquete [{}]", outcome.item.category)
+                            } else {
+                                format!("Instalado en [{}]", outcome.item.category)
+                            };
                             if let Some(t) = task.total_bytes {
                                 task.bytes_downloaded = t;
                             }
                         }
                         app.notify_user(
                             "success",
-                            format!("'{}' instalado en [{}] con portada.", item.name, item.category),
+                            format_nexus_outcome_msg(&outcome, &file_label),
                             window,
                             cx,
                         );
@@ -445,7 +838,14 @@ impl ModControlerApp {
         let task_id = self.next_download_id;
         self.next_download_id += 1;
         let dl_progress = self.download_progress.clone();
-        let name_mode = self.nexus_install_name_mode;
+        let install_opts = NexusInstallOptions {
+            name_mode: self.nexus_install_name_mode,
+            group_by_mod_id: self.nexus_group_by_mod_id,
+            preferred_cover_url: None,
+            save_gallery_images: self.nexus_save_gallery,
+            auto_clean_download: self.nexus_auto_clean_downloads,
+            reuse_cached_download: true,
+        };
 
         let nxm_file_label = link
             .file_id
@@ -457,7 +857,7 @@ impl ModControlerApp {
             DownloadTask {
                 id: task_id,
                 mod_name: format!("Mod Nexus #{}", link.mod_id),
-                file_name: nxm_file_label,
+                file_name: nxm_file_label.clone(),
                 bytes_downloaded: 0,
                 total_bytes: None,
                 stage_label: "Consultando enlace nxm://...".to_string(),
@@ -479,10 +879,10 @@ impl ModControlerApp {
                 .background_executor()
                 .spawn(async move {
                     rt.block_on(async move {
-                        core.nexus_install_from_nxm_with_options(
+                        core.nexus_install_from_nxm_detailed(
                             &game_id,
                             &link,
-                            name_mode,
+                            &install_opts,
                             |dl, total, stage| {
                                 if let Ok(mut map) = dl_ref.lock() {
                                     map.insert(task_id, (dl, total, stage.to_string()));
@@ -500,22 +900,24 @@ impl ModControlerApp {
 
             let _ = this.update_in(cx, |app, window, cx| {
                 app.active_operation = None;
+                app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
                 match res {
-                    Ok(item) => {
+                    Ok(outcome) => {
                         if let Some(task) = app.downloads.iter_mut().find(|d| d.id == task_id) {
-                            task.mod_name = item.name.clone();
+                            task.mod_name = outcome.item.name.clone();
                             task.status = DownloadStatus::Completed;
-                            task.stage_label = format!("Instalado en [{}]", item.category);
+                            task.stage_label = if outcome.added_to_package {
+                                format!("Añadido a paquete [{}]", outcome.item.category)
+                            } else {
+                                format!("Instalado en [{}]", outcome.item.category)
+                            };
                             if let Some(t) = task.total_bytes {
                                 task.bytes_downloaded = t;
                             }
                         }
                         app.notify_user(
                             "success",
-                            format!(
-                                "'{}' descargado e instalado en [{}] con portada.",
-                                item.name, item.category
-                            ),
+                            format_nexus_outcome_msg(&outcome, &nxm_file_label),
                             window,
                             cx,
                         );
@@ -548,13 +950,30 @@ impl ModControlerApp {
         if !is_nxm_protocol_registered() {
             let _ = self.core.register_nxm_protocol_sync();
         }
+        let detail_ctx = self
+            .nexus_selected_detail
+            .as_ref()
+            .filter(|d| d.summary.name == mod_name)
+            .map(|d| (Some(d.summary.mod_id), d.requirements.clone()));
+        let (mod_id_opt, reqs) = detail_ctx.unwrap_or((None, Vec::new()));
+        self.check_and_redirect_missing_dependencies(
+            &mod_name,
+            mod_id_opt,
+            &[file_name.clone()],
+            &reqs,
+            true,
+            window,
+            cx,
+        );
         match mcp_core::engine::platform::open_url(&nmm_url) {
             Ok(()) => {
-                self.notify_user(
+                self.push_toast_rich(
                     "info",
+                    Some("Descarga Nexus Free".into()),
                     format!(
-                        "Nexus Free: haz clic en 'Slow Download' en tu navegador para '{mod_name}' ({file_name}); la descarga iniciará automáticamente aquí."
+                        "Haz clic en 'Slow Download' en tu navegador para '{mod_name}' ({file_name}); la descarga iniciará automáticamente aquí."
                     ),
+                    None,
                     window,
                     cx,
                 );
@@ -900,47 +1319,7 @@ impl ModControlerApp {
                     )
                     // Main content
                     .child(if nexus_domain.is_none() {
-                        let web_url = nexus_mods_url_for_profile(Some(&game), None);
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .p_8()
-                            .child(
-                                Icon::new(IconName::Globe)
-                                    .size_8()
-                                    .text_color(theme.colors.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .child(format!(
-                                        "'{}' no tiene dominio Nexus configurado",
-                                        game.name
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child("Puedes definir 'nexus_domain' en un manifiesto TOML dentro de game_defs/ o buscar en la web."),
-                            )
-                            .child(
-                                Button::new("nexus-missing-domain-web")
-                                    .small()
-                                    .outline()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Buscar en nexusmods.com")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let _ = mcp_core::engine::platform::open_url(&web_url);
-                                        let _ = (this, window, cx);
-                                    })),
-                            )
-                            .into_any_element()
+                        self.render_nexus_missing_domain(&game, cx)
                     } else if self.nexus_loading && self.nexus_results.is_empty() {
                         div()
                             .flex_1()
@@ -1042,6 +1421,10 @@ impl ModControlerApp {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scrollbar()
+                                    .id(SharedString::from(format!(
+                                        "nexus-results-{}",
+                                        self.nexus_scroll_epoch
+                                    )))
                                     .p_4()
                                     .flex()
                                     .flex_col()
@@ -1384,6 +1767,7 @@ impl ModControlerApp {
         let selected_mod_id = self.nexus_selected_mod_id;
         let insp_entity = cx.entity().clone();
         let name_mode = self.nexus_install_name_mode;
+        let group_by_mod_id = self.nexus_group_by_mod_id;
         let installed_mods_for_detail: Vec<mcp_core::engine::catalog::ModItem> = selected_mod_id
             .map(|nid| {
                 self.all_mods()
@@ -1639,15 +2023,38 @@ impl ModControlerApp {
                                         .child(format!("ARCHIVOS DISPONIBLES ({})", detail.files.len())),
                                 )
                                 .child(
-                                    Button::new("nx-name-mode-btn")
-                                        .xsmall()
-                                        .outline()
-                                        .label(nexus_name_mode_label(name_mode))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.nexus_install_name_mode =
-                                                next_nexus_name_mode(this.nexus_install_name_mode);
-                                            cx.notify();
-                                        })),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_wrap()
+                                        .child(
+                                            Button::new("nx-group-mode-btn")
+                                                .xsmall()
+                                                .outline()
+                                                .label(nexus_group_mode_label(group_by_mod_id))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_nexus_group_by_mod_id(
+                                                        !this.nexus_group_by_mod_id,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .when(!group_by_mod_id, |d| {
+                                            d.child(
+                                                Button::new("nx-name-mode-btn")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label(nexus_name_mode_label(name_mode))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.nexus_install_name_mode =
+                                                            next_nexus_name_mode(
+                                                                this.nexus_install_name_mode,
+                                                            );
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        }),
                                 ),
                         )
                         .when(account.is_none(), |d| {
@@ -1708,25 +2115,37 @@ impl ModControlerApp {
                                     ),
                             )
                         })
-                        .children(detail.files.iter().take(12).map(|f| {
+                        .children(detail.files.iter().map(|f| {
                             let file_id = f.file_id;
                             let is_busy = installing_id == Some(file_id);
-                            let installed_file_mod = installed_mods_for_detail
-                                .iter()
-                                .find(|m| m.nexus_file_id == Some(file_id));
-                            let is_this_file_installed = installed_file_mod.is_some();
-                            let has_newer = installed_file_mod.is_some_and(|m| {
-                                is_version_newer(m.nexus_version.as_deref(), &f.version)
+                            let has_cached_archive =
+                                self.core.find_cached_nexus_download(mod_id, f).is_some();
+                            let installed_match =
+                                find_installed_nexus_file(&installed_mods_for_detail, file_id);
+                            let is_this_file_installed = installed_match.is_some();
+                            let installed_ver = installed_match.and_then(|(m, comp)| {
+                                comp.and_then(|c| c.nexus_version.as_deref())
+                                    .or(m.nexus_version.as_deref())
                             });
+                            let has_newer = installed_match
+                                .is_some_and(|_| is_version_newer(installed_ver, &f.version));
                             let detail_for_install = detail.clone();
                             let file_for_install = f.clone();
+                            let detail_for_redl = detail.clone();
+                            let file_for_redl = f.clone();
                             let nmm_url = format!(
                                 "https://www.nexusmods.com/{domain}/mods/{mod_id}?tab=files&file_id={file_id}&nmm=1"
                             );
+                            let cm_nmm_url = nmm_url.clone();
                             let cm_file_title = f.name.clone();
                             let cm_mod_title = detail.summary.name.clone();
                             let cm_archive_name = f.file_name.clone();
                             let cm_file_entity = insp_entity.clone();
+                            let tip_text = if f.description.trim().is_empty() {
+                                f.name.clone()
+                            } else {
+                                format!("{}\n{}", f.name, f.description)
+                            };
 
                             div()
                                 .id(SharedString::from(format!("nx-file-{file_id}")))
@@ -1739,6 +2158,37 @@ impl ModControlerApp {
                                 .flex_col()
                                 .gap_1p5()
                                 .context_menu(move |mut menu, _, _| {
+                                    if has_cached_archive {
+                                        let e0 = cm_file_entity.clone();
+                                        let d0 = detail_for_redl.clone();
+                                        let f0 = file_for_redl.clone();
+                                        let u0 = cm_nmm_url.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Volver a descargar desde Nexus")
+                                                .icon(Icon::new(IconName::Download))
+                                                .on_click(move |_, window, cx| {
+                                                    e0.update(cx, |this, cx| {
+                                                        if is_premium {
+                                                            this.nexus_install_file_with_cache(
+                                                                d0.clone(),
+                                                                f0.clone(),
+                                                                false,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            this.nexus_open_free_download(
+                                                                d0.summary.name.clone(),
+                                                                f0.name.clone(),
+                                                                u0.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    });
+                                                }),
+                                        );
+                                    }
                                     let e1 = cm_file_entity.clone();
                                     let ft = cm_file_title.clone();
                                     menu = menu.item(
@@ -1791,14 +2241,22 @@ impl ModControlerApp {
                                 .child(
                                     div()
                                         .flex()
-                                        .items_center()
+                                        .items_start()
                                         .justify_between()
                                         .gap_2()
                                         .child(
                                             div()
+                                                .id(SharedString::from(format!(
+                                                    "nx-file-name-{file_id}"
+                                                )))
+                                                .flex_1()
+                                                .min_w_0()
                                                 .text_sm()
                                                 .font_medium()
-                                                .truncate()
+                                                .line_clamp(2)
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(tip_text.clone()).build(window, cx)
+                                                })
                                                 .child(f.name.clone()),
                                         )
                                         .child(
@@ -1806,6 +2264,20 @@ impl ModControlerApp {
                                                 .flex()
                                                 .items_center()
                                                 .gap_1()
+                                                .flex_shrink_0()
+                                                .when(has_cached_archive, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py(px(1.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(self.palette.accent.opacity(0.2))
+                                                            .text_color(self.palette.accent)
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .child("En caché"),
+                                                    )
+                                                })
                                                 .when(is_this_file_installed, |d| {
                                                     d.child(
                                                         div()
@@ -1839,6 +2311,15 @@ impl ModControlerApp {
                                                 ),
                                         ),
                                 )
+                                .when(!f.description.trim().is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .truncate()
+                                            .child(f.description.clone()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -1856,7 +2337,7 @@ impl ModControlerApp {
                                                     format_nexus_size(f.size_bytes)
                                                 )),
                                         )
-                                        .child(if is_premium {
+                                        .child(if has_cached_archive || is_premium {
                                             Button::new(SharedString::from(format!(
                                                 "nx-inst-{file_id}"
                                             )))
@@ -1865,7 +2346,19 @@ impl ModControlerApp {
                                             .disabled(installing_id.is_some())
                                             .icon(IconName::Download)
                                             .label(if is_busy {
-                                                "Descargando..."
+                                                if has_cached_archive {
+                                                    "Instalando..."
+                                                } else {
+                                                    "Descargando..."
+                                                }
+                                            } else if has_cached_archive {
+                                                if has_newer {
+                                                    "Actualizar local"
+                                                } else if is_this_file_installed {
+                                                    "Reinstalar local"
+                                                } else {
+                                                    "Instalar local"
+                                                }
                                             } else if has_newer {
                                                 "Actualizar"
                                             } else if is_this_file_installed {
@@ -2014,6 +2507,7 @@ impl ModControlerApp {
                                 .label("Volver a la lista")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.nexus_full_view = false;
+                                    this.ensure_visible_nexus_thumbnails_loaded(cx);
                                     cx.notify();
                                 })),
                         )
@@ -2067,6 +2561,7 @@ impl ModControlerApp {
                                 .label("Volver a la lista")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.nexus_full_view = false;
+                                    this.ensure_visible_nexus_thumbnails_loaded(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -2106,6 +2601,7 @@ impl ModControlerApp {
         let domain = detail.summary.game_domain.clone();
         let web_url = detail.web_url.clone();
         let name_mode = self.nexus_install_name_mode;
+        let group_by_mod_id = self.nexus_group_by_mod_id;
         let installed_mods: Vec<mcp_core::engine::catalog::ModItem> = self
             .all_mods()
             .into_iter()
@@ -2297,6 +2793,7 @@ impl ModControlerApp {
                                     .label("Volver a la lista")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.nexus_full_view = false;
+                                        this.ensure_visible_nexus_thumbnails_loaded(cx);
                                         cx.notify();
                                     })),
                             )
@@ -2632,6 +3129,7 @@ impl ModControlerApp {
                             nxm_registered,
                             installing_id,
                             name_mode,
+                            group_by_mod_id,
                             cx,
                         ),
                         NexusDetailTab::Images => self.render_full_detail_images_tab(
@@ -2764,7 +3262,40 @@ impl ModControlerApp {
                                         })),
                                 )
                             })
-                            .when(!detail.requirements.is_empty(), |d| {
+                            .when(!detail.requirements.is_empty() || !self.active_game_id.as_deref().map(|gid| {
+                                let files: Vec<String> = detail.files.iter().map(|f| f.file_name.clone()).collect();
+                                self.core.find_missing_dependencies_sync(gid, &detail.summary.name, Some(detail.summary.mod_id), &files, &detail.requirements)
+                            }).unwrap_or_default().is_empty(), |d| {
+                                let file_names: Vec<String> = detail.files.iter().map(|f| f.file_name.clone()).collect();
+                                let missing_deps = self
+                                    .active_game_id
+                                    .as_deref()
+                                    .map(|gid| {
+                                        self.core.find_missing_dependencies_sync(
+                                            gid,
+                                            &detail.summary.name,
+                                            Some(detail.summary.mod_id),
+                                            &file_names,
+                                            &detail.requirements,
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                let extra_recipe_deps: Vec<_> = missing_deps
+                                    .iter()
+                                    .filter(|md| {
+                                        !detail.requirements.iter().any(|r| {
+                                            (r.mod_id.is_some() && r.mod_id == md.nexus_mod_id)
+                                                || r.mod_name.eq_ignore_ascii_case(&md.name)
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                let total_req_count = detail.requirements.len() + extra_recipe_deps.len();
+                                let missing_urls: Vec<String> = missing_deps
+                                    .iter()
+                                    .filter_map(|m| m.url.clone())
+                                    .collect();
+                                let has_missing = !missing_deps.is_empty();
                                 d.child(
                                     div()
                                         .p_3()
@@ -2777,18 +3308,53 @@ impl ModControlerApp {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .font_semibold()
-                                                .text_color(self.palette.warning)
-                                                .child(format!(
-                                                    "REQUISITOS ({})",
-                                                    detail.requirements.len()
-                                                )),
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(self.palette.warning)
+                                                        .child(format!(
+                                                            "REQUISITOS ({total_req_count}){}",
+                                                            if has_missing {
+                                                                format!(" · {} faltantes", missing_deps.len())
+                                                            } else {
+                                                                " · Todo instalado".to_string()
+                                                            }
+                                                        )),
+                                                )
+                                                .when(!missing_urls.is_empty(), |hdr| {
+                                                    hdr.child(
+                                                        Button::new("nx-req-download-all")
+                                                            .xsmall()
+                                                            .primary()
+                                                            .icon(IconName::ExternalLink)
+                                                            .label("Descargar faltantes")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                for u in missing_urls.iter().take(3) {
+                                                                    let _ = mcp_core::engine::platform::open_url(u);
+                                                                }
+                                                                this.notify_user(
+                                                                    "info",
+                                                                    "Se abrieron las páginas de descarga de los requisitos faltantes.",
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                }),
                                         )
                                         .children(detail.requirements.iter().enumerate().map(|(r_idx, req)| {
                                             let dom_open = domain.clone();
                                             let ext_url = req.url.clone();
                                             let req_mid = req.mod_id;
+                                            let is_missing = missing_deps.iter().any(|md| {
+                                                (req.mod_id.is_some() && md.nexus_mod_id == req.mod_id)
+                                                    || md.name.eq_ignore_ascii_case(&req.mod_name)
+                                            });
                                             div()
                                                 .p_2()
                                                 .rounded(px(6.0))
@@ -2826,6 +3392,24 @@ impl ModControlerApp {
                                                         .items_center()
                                                         .gap_1p5()
                                                         .flex_shrink_0()
+                                                        .child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(if is_missing {
+                                                                    self.palette.warning.opacity(0.2)
+                                                                } else {
+                                                                    self.palette.emerald.opacity(0.2)
+                                                                })
+                                                                .text_xs()
+                                                                .text_color(if is_missing {
+                                                                    self.palette.warning
+                                                                } else {
+                                                                    self.palette.emerald
+                                                                })
+                                                                .child(if is_missing { "Falta" } else { "Instalado" }),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .px_1p5()
@@ -2884,6 +3468,88 @@ impl ModControlerApp {
                                                             },
                                                         ),
                                                 )
+                                        }))
+                                        .children(extra_recipe_deps.into_iter().enumerate().map(|(e_idx, dep)| {
+                                            let dep_url = dep.url.clone();
+                                            let dep_dom = dep.nexus_domain.clone();
+                                            let dep_id = dep.nexus_mod_id;
+                                            div()
+                                                .p_2()
+                                                .rounded(px(6.0))
+                                                .border_1()
+                                                .border_color(theme.colors.border)
+                                                .bg(self.palette.bg_card)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
+                                                                .font_medium()
+                                                                .child(dep.name.clone()),
+                                                        )
+                                                        .when(!dep.note.is_empty(), |n| {
+                                                            n.child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(theme.colors.muted_foreground)
+                                                                    .child(dep.note.clone()),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(self.palette.warning.opacity(0.2))
+                                                                .text_xs()
+                                                                .text_color(self.palette.warning)
+                                                                .child("Receta · Falta"),
+                                                        )
+                                                        .when_some(dep_dom.zip(dep_id), |b, (dom, id)| {
+                                                            b.child(
+                                                                Button::new(SharedString::from(format!(
+                                                                    "nx-rec-mod-{e_idx}"
+                                                                )))
+                                                                .xsmall()
+                                                                .outline()
+                                                                .label("Ver mod")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.nexus_load_mod_detail(dom.clone(), id, window, cx);
+                                                                })),
+                                                            )
+                                                        })
+                                                        .when_some(dep_url, |b, u| {
+                                                            b.child(
+                                                                Button::new(SharedString::from(format!(
+                                                                    "nx-rec-url-{e_idx}"
+                                                                )))
+                                                                .xsmall()
+                                                                .outline()
+                                                                .icon(IconName::ExternalLink)
+                                                                .label("Abrir")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    if let Err(e) = mcp_core::engine::platform::open_url(&u) {
+                                                                        this.notify_user("error", e.to_string(), window, cx);
+                                                                    }
+                                                                })),
+                                                            )
+                                                        }),
+                                                )
                                         })),
                                 )
                             })
@@ -2928,6 +3594,7 @@ impl ModControlerApp {
         nxm_registered: bool,
         installing_id: Option<u64>,
         name_mode: NexusInstallNameMode,
+        group_by_mod_id: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -2980,35 +3647,69 @@ impl ModControlerApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.colors.muted_foreground)
-                                            .child("Elige cómo nombrar el mod en tu biblioteca al instalar:"),
+                                            .child(if group_by_mod_id {
+                                                "Los archivos descargados de este mod se agrupan como partes dentro de un solo paquete."
+                                            } else {
+                                                "Cada archivo se instala como una tarjeta separada en tu biblioteca."
+                                            }),
                                     )
                                     .child(
-                                        Button::new("nx-full-name-mode-btn")
-                                            .xsmall()
-                                            .outline()
-                                            .label(nexus_name_mode_label(name_mode))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.nexus_install_name_mode =
-                                                    next_nexus_name_mode(this.nexus_install_name_mode);
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .flex_wrap()
+                                            .child(
+                                                Button::new("nx-full-group-mode-btn")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label(nexus_group_mode_label(group_by_mod_id))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.set_nexus_group_by_mod_id(
+                                                            !this.nexus_group_by_mod_id,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .when(!group_by_mod_id, |d| {
+                                                d.child(
+                                                    Button::new("nx-full-name-mode-btn")
+                                                        .xsmall()
+                                                        .outline()
+                                                        .label(nexus_name_mode_label(name_mode))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.nexus_install_name_mode =
+                                                                next_nexus_name_mode(
+                                                                    this.nexus_install_name_mode,
+                                                                );
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                            }),
                                     ),
                             )
                             .children(detail.files.iter().map(|f| {
                                 let file_id = f.file_id;
                                 let is_busy = installing_id == Some(file_id);
-                                let installed_file_mod = installed_mods
-                                    .iter()
-                                    .find(|m| m.nexus_file_id == Some(file_id));
-                                let is_this_file_installed = installed_file_mod.is_some();
-                                let has_newer = installed_file_mod.is_some_and(|m| {
-                                    is_version_newer(m.nexus_version.as_deref(), &f.version)
+                                let has_cached_archive =
+                                    self.core.find_cached_nexus_download(mod_id, f).is_some();
+                                let installed_match =
+                                    find_installed_nexus_file(installed_mods, file_id);
+                                let is_this_file_installed = installed_match.is_some();
+                                let installed_ver = installed_match.and_then(|(m, comp)| {
+                                    comp.and_then(|c| c.nexus_version.as_deref())
+                                        .or(m.nexus_version.as_deref())
                                 });
+                                let has_newer = installed_match
+                                    .is_some_and(|_| is_version_newer(installed_ver, &f.version));
                                 let detail_for_install = detail.clone();
                                 let file_for_install = f.clone();
+                                let detail_for_redl = detail.clone();
+                                let file_for_redl = f.clone();
                                 let nmm_url = format!(
                                     "https://www.nexusmods.com/{domain}/mods/{mod_id}?tab=files&file_id={file_id}&nmm=1"
                                 );
+                                let cm_nmm_url = nmm_url.clone();
                                 let cm_file_title = f.name.clone();
                                 let cm_mod_title = detail.summary.name.clone();
                                 let cm_archive_name = f.file_name.clone();
@@ -3048,6 +3749,37 @@ impl ModControlerApp {
                                     .flex_col()
                                     .gap_2()
                                     .context_menu(move |mut menu, _, _| {
+                                        if has_cached_archive {
+                                            let e0 = cm_file_entity.clone();
+                                            let d0 = detail_for_redl.clone();
+                                            let f0 = file_for_redl.clone();
+                                            let u0 = cm_nmm_url.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Volver a descargar desde Nexus")
+                                                    .icon(Icon::new(IconName::Download))
+                                                    .on_click(move |_, window, cx| {
+                                                        e0.update(cx, |this, cx| {
+                                                            if is_premium {
+                                                                this.nexus_install_file_with_cache(
+                                                                    d0.clone(),
+                                                                    f0.clone(),
+                                                                    false,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            } else {
+                                                                this.nexus_open_free_download(
+                                                                    d0.summary.name.clone(),
+                                                                    f0.name.clone(),
+                                                                    u0.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        });
+                                                    }),
+                                            );
+                                        }
                                         let e1 = cm_file_entity.clone();
                                         let ft = cm_file_title.clone();
                                         menu = menu.item(
@@ -3156,6 +3888,19 @@ impl ModControlerApp {
                                                                 }),
                                                         )
                                                     })
+                                                    .when(has_cached_archive, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(self.palette.accent.opacity(0.2))
+                                                                .text_color(self.palette.accent)
+                                                                .text_xs()
+                                                                .font_semibold()
+                                                                .child("En caché"),
+                                                        )
+                                                    })
                                                     .when(is_this_file_installed, |d| {
                                                         d.child(
                                                             div()
@@ -3178,7 +3923,7 @@ impl ModControlerApp {
                                                         )
                                                     }),
                                             )
-                                            .child(if is_premium {
+                                            .child(if has_cached_archive || is_premium {
                                                 Button::new(SharedString::from(format!(
                                                     "nx-full-inst-{file_id}"
                                                 )))
@@ -3187,7 +3932,19 @@ impl ModControlerApp {
                                                 .disabled(installing_id.is_some())
                                                 .icon(IconName::Download)
                                                 .label(if is_busy {
-                                                    "Descargando..."
+                                                    if has_cached_archive {
+                                                        "Instalando..."
+                                                    } else {
+                                                        "Descargando..."
+                                                    }
+                                                } else if has_cached_archive {
+                                                    if has_newer {
+                                                        "Actualizar local"
+                                                    } else if is_this_file_installed {
+                                                        "Reinstalar local"
+                                                    } else {
+                                                        "Instalar local"
+                                                    }
                                                 } else if has_newer {
                                                     "Actualizar"
                                                 } else if is_this_file_installed {
@@ -3272,6 +4029,14 @@ impl ModControlerApp {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let web_imgs = format!("{web_url}?tab=images");
+        let gallery_note = if gallery.len() <= 1 {
+            "Nexus no expone la galería del mod en su API: solo se muestra la portada (y las capturas incrustadas en la descripción, si las hay). Abre la galería completa en la web.".to_string()
+        } else {
+            format!(
+                "Mostrando {} imagen(es): portada y capturas incluidas en la descripción. Nexus no expone la galería completa del mod por API.",
+                gallery.len()
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -3292,10 +4057,7 @@ impl ModControlerApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.colors.muted_foreground)
-                                                .child(format!(
-                                                    "Mostrando {} imagen(es) expuesta(s) por la API de Nexus (portada y descripción). La galería completa del autor está en la web.",
-                                                    gallery.len()
-                                                )),
+                                                .child(gallery_note),
                                         )
                                         .child(
                                             Button::new("nx-full-open-images-web")

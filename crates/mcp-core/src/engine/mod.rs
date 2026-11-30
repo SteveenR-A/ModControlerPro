@@ -15,6 +15,7 @@ pub mod mod_sets;
 pub mod nexus;
 pub mod platform;
 pub mod profiles;
+pub mod recipes;
 pub mod recovery;
 pub mod repair;
 pub mod steam_detector;

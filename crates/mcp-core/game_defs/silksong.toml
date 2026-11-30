@@ -6,16 +6,166 @@ icon = "Bug"
 banner_color = "#e74c3c"
 banner_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/1030300/header.jpg"
 steam_app_id = 1030300
-process_names = ["Silksong.exe", "Hollow Knight.exe"]
-default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight"
+process_names = ["Silksong.exe", "Hollow Knight.exe", "Hollow Knight Silksong"]
+default_windows_path = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Knight Silksong"
 supports_reshade = false
 supports_vortex_bridge = false
-safe_reset_targets = ["Mods/*.*"]
+safe_reset_targets = [
+  "BepInEx/*",
+  "BepInEx/**",
+  "winhttp.dll",
+  "doorstop_config.ini",
+  ".doorstop_version",
+  "libdoorstop.so",
+  "run_bepinex.sh",
+  "Hollow Knight Silksong_Data/Mods/Customizer/*",
+  "Hollow Knight Silksong_Data/Mods/Customizer/**",
+  "Mods/*",
+  "Mods/**",
+  "Mods/*.*",
+]
 
 [[categories]]
 id = "Mods"
-label = "Mods Generales"
-target_dir = "Mods"
-file_patterns = ["*.dll", "*.zip"]
+label = "Plugins (BepInEx)"
+target_dir = "BepInEx/plugins"
+file_patterns = ["*.*"]
 primary_file = ""
 slot_based = false
+
+[[categories]]
+id = "BepInEx"
+label = "BepInEx Framework"
+target_dir = ""
+file_patterns = ["*.*"]
+primary_file = ""
+slot_based = false
+
+[[categories]]
+id = "Skins"
+label = "Skins (Customizer)"
+target_dir = "Hollow Knight Silksong_Data/Mods/Customizer"
+file_patterns = ["*.*"]
+primary_file = ""
+slot_based = true
+
+[recipe]
+schema_version = 1
+ignore_files = [
+  "README.md",
+  "README.txt",
+  "README",
+  "CHANGELOG.md",
+  "CHANGELOG.txt",
+  "LICENSE",
+  "LICENSE.txt",
+  "LICENSE.md",
+  "SHA256SUMS",
+  "manifest.json",
+  "icon.png",
+]
+
+[recipe.mod_loader]
+name = "BepInEx 5"
+required = true
+verify_files = ["BepInEx/core/BepInEx.Preloader.dll"]
+launch_hint_linux = "./run_bepinex.sh %command%"
+
+[[recipe.install_rules]]
+match = "BepInEx/**"
+dest = "{relpath}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = "doorstop_libs/**"
+dest = "{relpath}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = "run_bepinex.sh"
+dest = "{filename}"
+category = "BepInEx"
+executable = true
+
+[[recipe.install_rules]]
+match = "winhttp.dll"
+dest = "{filename}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = "doorstop_config.ini"
+dest = "{filename}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = ".doorstop_version"
+dest = "{filename}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = "libdoorstop.so"
+dest = "{filename}"
+category = "BepInEx"
+
+[[recipe.install_rules]]
+match = "**/BepInEx.*"
+dest = "BepInEx/core/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/0Harmony*"
+dest = "BepInEx/core/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/HarmonyX*"
+dest = "BepInEx/core/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/Mono.*"
+dest = "BepInEx/core/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/MonoMod.*"
+dest = "BepInEx/core/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/ConfigurationManager*"
+dest = "BepInEx/plugins/ConfigurationManager/{filename}"
+category = "BepInEx"
+when_archive_has = ["BepInEx.Preloader.dll"]
+
+[[recipe.install_rules]]
+match = "**/*"
+dest = "Hollow Knight Silksong_Data/Mods/Customizer/{relpath}"
+category = "Skins"
+strip_prefixes = ["Customizer/"]
+when_archive_has = ["active.txt", "*.png"]
+when_archive_lacks = ["*.dll"]
+conflict_policy = "overwrite_slot"
+
+[[recipe.install_rules]]
+match = "**/*"
+dest = "BepInEx/plugins/{mod_name}/{relpath}"
+category = "Mods"
+strip_prefixes = ["BepInEx/plugins/"]
+
+[[recipe.dependencies]]
+name = "Silksong Customizer"
+nexus_domain = "hollowknightsilksong"
+when_files_match = "active.txt"
+note = "Necesario para cargar skins de Hornet"
+
+[[recipe.dependencies]]
+name = "SaveScopedConfig"
+nexus_domain = "hollowknightsilksong"
+when_mod_name_matches = "*AutoMap*"
+note = "Requerido por AutoMap para guardar configuración por partida"

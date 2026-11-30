@@ -1,6 +1,6 @@
 [package]
 name = "mcp-gpui"
-version = "1.3.1"
+version = "1.4.0"
 description = "Mod Controler Pro native GPUI desktop application"
 authors = ["SteveenR-A"]
 edition = "2021"

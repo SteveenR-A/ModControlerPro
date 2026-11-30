@@ -21,8 +21,26 @@ pub fn atomic_copy(source: &Path, target: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Ruta sin directorio padre"))?;
     fs::create_dir_all(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-    io::copy(&mut fs::File::open(source)?, &mut staged)?;
-    staged.as_file().sync_all()?;
+    let mut reader = io::BufReader::with_capacity(256 * 1024, fs::File::open(source)?);
+    io::copy(&mut reader, &mut staged)?;
+    staged.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_shell_script = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sh"));
+        if let Ok(meta) = fs::metadata(source) {
+            let mut mode = meta.permissions().mode();
+            if is_shell_script {
+                mode |= 0o755;
+            }
+            let _ = staged.as_file().set_permissions(fs::Permissions::from_mode(mode));
+        } else if is_shell_script {
+            let _ = staged.as_file().set_permissions(fs::Permissions::from_mode(0o755));
+        }
+    }
     staged.persist(target).map_err(|e| e.error)?;
     Ok(())
 }

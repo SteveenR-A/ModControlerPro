@@ -44,6 +44,7 @@ pub struct GameSelectorState {
     pub steam_scanning: bool,
     pub steam_importing: bool,
     pub steam_games: Vec<SteamGameDetected>,
+    pub last_import_notice: Option<(String, String)>,
 }
 
 impl ModControlerApp {
@@ -596,6 +597,50 @@ impl ModControlerApp {
                                         })),
                                 ),
                         )
+                        .when_some(state.last_import_notice.clone(), |d, (notice_gid, notice_msg)| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(self.palette.emerald.opacity(0.45))
+                                    .bg(self.palette.emerald.opacity(0.12))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .child(
+                                                Icon::new(IconName::Check)
+                                                    .size_4()
+                                                    .text_color(self.palette.emerald),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .truncate()
+                                                    .child(notice_msg),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("gs-open-last-imported")
+                                            .xsmall()
+                                            .outline()
+                                            .label("Abrir juego")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.active_overlay = None;
+                                                this.select_game(notice_gid.clone(), window, cx);
+                                            })),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -1642,12 +1687,13 @@ impl ModControlerApp {
                             .as_deref()
                             .map(|d| format!(" · Nexus: {d}"))
                             .unwrap_or_default();
-                        app.notify_user(
-                            "success",
-                            format!("'{}' importado ({:?}{domain_note}).", prof.name, prof.engine),
-                            window,
-                            cx,
+                        let msg = format!(
+                            "Juego '{}' importado ({:?}{domain_note}).",
+                            prof.name, prof.engine
                         );
+                        app.game_selector_state.last_import_notice =
+                            Some((prof.id.clone(), msg.clone()));
+                        app.notify_user("success", msg, window, cx);
                         app.active_game_id = Some(prof.id.clone());
                         app.reload_games_and_refresh(window, cx);
                         app.refresh_game_images(prof.id, false, window, cx);
@@ -1696,15 +1742,15 @@ impl ModControlerApp {
                                 }
                             }
                         }
-                        app.notify_user(
-                            "success",
-                            format!(
-                                "{} importados con detección de motor y portadas.",
-                                plural(imported.len(), "juego", "juegos")
-                            ),
-                            window,
-                            cx,
+                        let msg = format!(
+                            "{} importados con detección de motor y portadas.",
+                            plural(imported.len(), "juego", "juegos")
                         );
+                        if let Some(first_prof) = imported.first() {
+                            app.game_selector_state.last_import_notice =
+                                Some((first_prof.id.clone(), msg.clone()));
+                        }
+                        app.notify_user("success", msg, window, cx);
                         app.reload_games_and_refresh(window, cx);
                         app.resolve_all_game_images(window, cx);
                     }

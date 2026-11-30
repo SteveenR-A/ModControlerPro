@@ -588,6 +588,7 @@ mod tests {
             files: vec![],
             is_active: false,
             preview_image: None,
+            ..Default::default()
         }];
         let mods = [m1, m2];
 

@@ -1,4 +1,4 @@
-use crate::engine::steam_detector::SteamDetector;
+use crate::engine::steam_detector::{SteamDetector, SteamGameDetected};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ pub struct GameProfile {
     pub supports_vortex_bridge: bool,
     #[serde(default)]
     pub is_installed: bool,
+    #[serde(default)]
+    pub recipe: Option<super::recipes::RecipeRules>,
 }
 
 impl GameProfile {
@@ -167,7 +169,23 @@ fn merge_official_metadata_into(target: &mut GameProfile, official: &GameProfile
         }
     }
     for cat in &official.categories {
-        if !target.categories.iter().any(|c| c.id == cat.id) {
+        if let Some(existing) = target.categories.iter_mut().find(|c| c.id == cat.id) {
+            if target.engine == GameEngineKind::Unity
+                && existing.id == "Mods"
+                && existing.target_dir.eq_ignore_ascii_case("Mods")
+                && !cat.target_dir.eq_ignore_ascii_case("Mods")
+            {
+                existing.target_dir = cat.target_dir.clone();
+                existing.label = cat.label.clone();
+                changed = true;
+            }
+            for pat in &cat.file_patterns {
+                if !existing.file_patterns.contains(pat) {
+                    existing.file_patterns.push(pat.clone());
+                    changed = true;
+                }
+            }
+        } else {
             target.categories.push(cat.clone());
             changed = true;
         }
@@ -177,6 +195,10 @@ fn merge_official_metadata_into(target: &mut GameProfile, official: &GameProfile
             target.safe_reset_targets.push(reset_t.clone());
             changed = true;
         }
+    }
+    if official.recipe.is_some() && target.recipe != official.recipe {
+        target.recipe = official.recipe.clone();
+        changed = true;
     }
     changed
 }
@@ -247,28 +269,52 @@ fn deduplicate_profiles(
 }
 
 pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
+    let detected = SteamDetector::scan_steam_games();
+    load_profiles_with_detected(base_data_dir, &detected)
+}
+
+pub fn load_profiles_with_detected(
+    base_data_dir: &Path,
+    detected: &[SteamGameDetected],
+) -> Vec<GameProfile> {
     let profiles_file = base_data_dir.join("profiles.json");
     let mut profiles = if profiles_file.exists() {
         if let Ok(data) = std::fs::read_to_string(&profiles_file) {
-            serde_json::from_str::<Vec<GameProfile>>(&data)
-                .unwrap_or_else(|_| get_default_profiles(base_data_dir))
+            serde_json::from_str::<Vec<GameProfile>>(&data).unwrap_or_default()
         } else {
-            get_default_profiles(base_data_dir)
+            Vec::new()
         }
     } else {
-        get_default_profiles(base_data_dir)
+        Vec::new()
     };
 
     let mut modified = false;
-    let detected = SteamDetector::scan_steam_games();
 
-    // Asegurar que perfiles oficiales nuevos (como Stellar Blade o NieR Replicant) se incorporen sin duplicar ni revivir perfiles eliminados
+    // Incorporar perfiles oficiales solo si el juego está presente en el equipo (Steam/carpeta/mods)
+    // y limpiar perfiles oficiales fantasma sin ruta real ni mods.
     let dismissed_ids = load_dismissed_profile_ids(base_data_dir);
     let default_profiles = get_default_profiles(base_data_dir);
     let official_ids: HashSet<String> = default_profiles.iter().map(|p| p.id.clone()).collect();
+    modified |= deduplicate_profiles(base_data_dir, &mut profiles, &official_ids);
     for def_p in default_profiles {
-        if let Some(existing) = profiles.iter_mut().find(|p| p.id == def_p.id) {
-            modified |= merge_official_metadata_into(existing, &def_p);
+        let detected_match = def_p
+            .steam_app_id
+            .and_then(|aid| detected.iter().find(|g| g.app_id == u64::from(aid)));
+        let has_mods = profile_has_cataloged_mods(base_data_dir, &def_p.id);
+        let is_present =
+            detected_match.is_some() || Path::new(&def_p.game_path).is_dir() || has_mods;
+
+        if let Some(pos) = profiles.iter().position(|p| p.id == def_p.id) {
+            let is_phantom_default = profiles[pos].game_path == def_p.game_path
+                && !Path::new(&profiles[pos].game_path).is_dir()
+                && detected_match.is_none()
+                && !has_mods;
+            if is_phantom_default {
+                profiles.remove(pos);
+                modified = true;
+            } else {
+                modified |= merge_official_metadata_into(&mut profiles[pos], &def_p);
+            }
             continue;
         }
         if dismissed_ids.contains(&def_p.id) {
@@ -294,7 +340,7 @@ pub fn load_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
             } else {
                 modified |= merge_official_metadata_into(&mut profiles[idx], &def_p);
             }
-        } else {
+        } else if is_present {
             profiles.push(def_p);
             modified = true;
         }
@@ -519,6 +565,7 @@ safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
             supports_reshade: false,
             supports_vortex_bridge: false,
             is_installed: true,
+            recipe: None,
         };
         let mut official = get_default_profiles(dir.path())
             .into_iter()
@@ -543,7 +590,19 @@ safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
     #[test]
     fn dismissed_default_profile_is_not_readded_on_reload() {
         let dir = tempfile::tempdir().unwrap();
-        let initial = load_profiles(dir.path());
+        let alice_dir = dir.path().join("Games").join("Alice");
+        std::fs::create_dir_all(&alice_dir).unwrap();
+        let detected = vec![SteamGameDetected {
+            app_id: 19680,
+            name: "Alice: Madness Returns".to_string(),
+            install_dir: "Alice".to_string(),
+            path: alice_dir.to_string_lossy().to_string(),
+            is_installed: true,
+            matched_profile_id: Some("alice_madness_returns".to_string()),
+            image_url: None,
+        }];
+
+        let initial = load_profiles_with_detected(dir.path(), &detected);
         assert!(initial.iter().any(|p| p.id == "alice_madness_returns"));
 
         let filtered: Vec<_> = initial
@@ -553,12 +612,36 @@ safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
         save_profiles(dir.path(), &filtered).unwrap();
         mark_profile_dismissed(dir.path(), "alice_madness_returns");
 
-        let reloaded = load_profiles(dir.path());
+        let reloaded = load_profiles_with_detected(dir.path(), &detected);
         assert!(!reloaded.iter().any(|p| p.id == "alice_madness_returns"));
 
         unmark_profile_dismissed(dir.path(), "alice_madness_returns");
-        let restored = load_profiles(dir.path());
+        let restored = load_profiles_with_detected(dir.path(), &detected);
         assert!(restored.iter().any(|p| p.id == "alice_madness_returns"));
+    }
+
+    #[test]
+    fn load_profiles_with_empty_steam_does_not_add_uninstalled_official_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = load_profiles_with_detected(dir.path(), &[]);
+        assert!(empty.is_empty());
+
+        let silksong_dir = dir.path().join("Games").join("Silksong");
+        std::fs::create_dir_all(&silksong_dir).unwrap();
+        let detected = vec![SteamGameDetected {
+            app_id: 1030300,
+            name: "Hollow Knight: Silksong".to_string(),
+            install_dir: "Hollow Knight Silksong".to_string(),
+            path: silksong_dir.to_string_lossy().to_string(),
+            is_installed: true,
+            matched_profile_id: Some("silksong".to_string()),
+            image_url: None,
+        }];
+
+        let loaded = load_profiles_with_detected(dir.path(), &detected);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "silksong");
+        assert_eq!(loaded[0].game_path, silksong_dir.to_string_lossy());
     }
 
     #[test]
@@ -597,6 +680,7 @@ safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
             supports_reshade: false,
             supports_vortex_bridge: false,
             is_installed: true,
+            recipe: None,
         };
         save_profiles(dir.path(), &[custom]).unwrap();
 
@@ -609,5 +693,24 @@ safe_reset_targets = ["Mock/Content/Paks/~mods/*"]
         assert_eq!(sb_profiles[0].id, "stellar_blade__999");
         assert_eq!(sb_profiles[0].nexus_domain.as_deref(), Some("stellarblade"));
         assert_eq!(sb_profiles[0].engine, GameEngineKind::Unreal);
+    }
+
+    #[test]
+    fn load_profiles_merges_official_category_file_patterns_into_silksong() {
+        let dir = tempfile::tempdir().unwrap();
+        let silksong_dir = dir.path().join("Games").join("Silksong");
+        std::fs::create_dir_all(&silksong_dir).unwrap();
+        let mut official = get_default_profiles(dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        official.game_path = silksong_dir.to_string_lossy().to_string();
+        official.categories[0].file_patterns = vec!["*.dll".to_string(), "*.zip".to_string()];
+        save_profiles(dir.path(), &[official]).unwrap();
+
+        let loaded = load_profiles_with_detected(dir.path(), &[]);
+        let silksong = loaded.iter().find(|p| p.id == "silksong").unwrap();
+        assert!(silksong.categories[0].file_patterns.contains(&"*.*".to_string()));
+        assert!(silksong.safe_reset_targets.contains(&"Mods/*".to_string()));
     }
 }

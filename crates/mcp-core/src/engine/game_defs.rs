@@ -1,9 +1,15 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::profiles::{GameCategory, GameEngineKind, GameProfile};
+use super::recipes::{
+    InstallRule, ModDependencySpec, ModLoaderSpec, ModOverrideRule, RecipeRules,
+    CURRENT_RECIPE_SCHEMA_VERSION,
+};
+
+pub const DEFAULT_RECIPES_REPO: &str = "SteveenR-A/ModControlerPro-Recipes";
 
 const EMBEDDED_GAME_DEFS: &[(&str, &str)] = &[
     (
@@ -57,6 +63,20 @@ struct GameDefManifest {
     safe_reset_targets: Vec<String>,
     #[serde(default)]
     categories: Vec<GameCategory>,
+    #[serde(default)]
+    schema_version: Option<u32>,
+    #[serde(default)]
+    recipe: Option<RecipeRules>,
+    #[serde(default)]
+    mod_loader: Option<ModLoaderSpec>,
+    #[serde(default)]
+    ignore_files: Vec<String>,
+    #[serde(default)]
+    install_rules: Vec<InstallRule>,
+    #[serde(default)]
+    mod_overrides: Vec<ModOverrideRule>,
+    #[serde(default)]
+    dependencies: Vec<ModDependencySpec>,
 }
 
 fn default_icon() -> String {
@@ -68,7 +88,57 @@ fn default_banner_color() -> String {
 }
 
 impl GameDefManifest {
-    fn into_profile(self, base_data_dir: &Path) -> GameProfile {
+    fn resolved_recipe(&self) -> Result<Option<RecipeRules>, String> {
+        let mut recipe = self.recipe.clone();
+        if recipe.is_none()
+            && (self.schema_version.is_some()
+                || self.mod_loader.is_some()
+                || !self.ignore_files.is_empty()
+                || !self.install_rules.is_empty()
+                || !self.mod_overrides.is_empty()
+                || !self.dependencies.is_empty())
+        {
+            recipe = Some(RecipeRules {
+                schema_version: self.schema_version.unwrap_or(CURRENT_RECIPE_SCHEMA_VERSION),
+                mod_loader: self.mod_loader.clone(),
+                ignore_files: self.ignore_files.clone(),
+                install_rules: self.install_rules.clone(),
+                mod_overrides: self.mod_overrides.clone(),
+                dependencies: self.dependencies.clone(),
+            });
+        } else if let Some(ref mut r) = recipe {
+            if let Some(sv) = self.schema_version {
+                r.schema_version = sv;
+            }
+            if r.mod_loader.is_none() && self.mod_loader.is_some() {
+                r.mod_loader = self.mod_loader.clone();
+            }
+            if r.ignore_files.is_empty() && !self.ignore_files.is_empty() {
+                r.ignore_files = self.ignore_files.clone();
+            }
+            if r.install_rules.is_empty() && !self.install_rules.is_empty() {
+                r.install_rules = self.install_rules.clone();
+            }
+            if r.mod_overrides.is_empty() && !self.mod_overrides.is_empty() {
+                r.mod_overrides = self.mod_overrides.clone();
+            }
+            if r.dependencies.is_empty() && !self.dependencies.is_empty() {
+                r.dependencies = self.dependencies.clone();
+            }
+        }
+        if let Some(ref r) = recipe {
+            if !r.is_supported_schema() {
+                return Err(format!(
+                    "Receta '{}' tiene schema_version={} no soportada (máximo {}).",
+                    self.id, r.schema_version, CURRENT_RECIPE_SCHEMA_VERSION
+                ));
+            }
+        }
+        Ok(recipe)
+    }
+
+    fn into_profile(self, base_data_dir: &Path) -> Result<GameProfile, String> {
+        let recipe = self.resolved_recipe()?;
         let appdata = std::env::var("APPDATA").unwrap_or_default();
         let vortex_downloads = self.vortex_subpath.and_then(|sub| {
             let trimmed = sub.trim();
@@ -85,7 +155,7 @@ impl GameDefManifest {
             })
         });
 
-        GameProfile {
+        Ok(GameProfile {
             id: self.id.clone(),
             name: self.name,
             nexus_domain: self.nexus_domain,
@@ -108,56 +178,141 @@ impl GameDefManifest {
             supports_reshade: self.supports_reshade,
             supports_vortex_bridge: self.supports_vortex_bridge,
             is_installed: false,
-        }
+            recipe,
+        })
     }
 }
 
-fn parse_manifest(toml_str: &str, base_data_dir: &Path) -> Option<GameProfile> {
-    let manifest: GameDefManifest = toml::from_str(toml_str).ok()?;
-    let rel = super::storage::relative_path(&manifest.id).ok()?;
+pub fn recipes_dir(base_data_dir: &Path) -> PathBuf {
+    base_data_dir.join("recipes")
+}
+
+pub fn validate_recipe_content(
+    content: &str,
+    is_json: bool,
+    base_data_dir: &Path,
+) -> Result<String, String> {
+    let profile = parse_manifest_result(content, is_json, base_data_dir)?;
+    Ok(profile.id)
+}
+
+fn parse_manifest_result(
+    content: &str,
+    is_json: bool,
+    base_data_dir: &Path,
+) -> Result<GameProfile, String> {
+    let manifest: GameDefManifest = if is_json {
+        serde_json::from_str(content).map_err(|e| format!("JSON inválido: {e}"))?
+    } else {
+        toml::from_str(content).map_err(|e| format!("TOML inválido: {e}"))?
+    };
+    let rel = super::storage::relative_path(&manifest.id)
+        .map_err(|e| format!("ID de receta inválido '{}': {e}", manifest.id))?;
     if rel.components().count() != 1 {
-        return None;
+        return Err(format!("ID de receta inválido '{}'", manifest.id));
     }
-    Some(manifest.into_profile(base_data_dir))
+    manifest.into_profile(base_data_dir)
 }
 
-/// Loads built-in TOML game manifests and merges any user overrides/additions from `<base_data_dir>/game_defs/*.toml`.
-pub fn load_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
-    let mut profiles: Vec<GameProfile> = Vec::new();
+fn load_recipes_from_dir(
+    dir: &Path,
+    base_data_dir: &Path,
+    profiles: &mut Vec<GameProfile>,
+    diagnostics: &mut Vec<String>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('_'))
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("toml") || ext.eq_ignore_ascii_case("json")
+                    })
+        })
+        .collect();
+    paths.sort();
 
-    for (name, content) in EMBEDDED_GAME_DEFS {
-        match parse_manifest(content, base_data_dir) {
-            Some(profile) => profiles.push(profile),
-            None => eprintln!("Error parsing embedded game manifest '{name}'"),
-        }
-    }
-
-    let user_defs_dir = base_data_dir.join("game_defs");
-    if let Ok(entries) = fs::read_dir(&user_defs_dir) {
-        let mut paths: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-            })
-            .collect();
-        paths.sort();
-
-        for path in paths {
-            if let Ok(content) = fs::read_to_string(&path) {
-                if let Some(profile) = parse_manifest(&content, base_data_dir) {
+    for path in paths {
+        let is_json = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        match fs::read_to_string(&path) {
+            Ok(content) => match parse_manifest_result(&content, is_json, base_data_dir) {
+                Ok(profile) => {
                     if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
                         *existing = profile;
                     } else {
                         profiles.push(profile);
                     }
                 }
+                Err(err) => {
+                    let msg = format!("{}: {err}", path.display());
+                    eprintln!("Receta ignorada ({msg})");
+                    diagnostics.push(msg);
+                }
+            },
+            Err(err) => {
+                let msg = format!("{}: {err}", path.display());
+                eprintln!("No se pudo leer receta ({msg})");
+                diagnostics.push(msg);
             }
         }
     }
+}
+
+pub fn list_recipe_diagnostics(base_data_dir: &Path) -> Vec<String> {
+    let mut profiles = Vec::new();
+    let mut diagnostics = Vec::new();
+    load_recipes_from_dir(
+        &base_data_dir.join("game_defs"),
+        base_data_dir,
+        &mut profiles,
+        &mut diagnostics,
+    );
+    load_recipes_from_dir(
+        &recipes_dir(base_data_dir),
+        base_data_dir,
+        &mut profiles,
+        &mut diagnostics,
+    );
+    diagnostics
+}
+
+/// Loads built-in TOML game manifests and overlays user recipes from
+/// `<base_data_dir>/game_defs/*.{toml,json}` and `<base_data_dir>/recipes/*.{toml,json}`.
+pub fn load_default_profiles(base_data_dir: &Path) -> Vec<GameProfile> {
+    let mut profiles: Vec<GameProfile> = Vec::new();
+    let mut diagnostics: Vec<String> = Vec::new();
+
+    for (name, content) in EMBEDDED_GAME_DEFS {
+        match parse_manifest_result(content, false, base_data_dir) {
+            Ok(profile) => profiles.push(profile),
+            Err(err) => eprintln!("Error parsing embedded game manifest '{name}': {err}"),
+        }
+    }
+
+    load_recipes_from_dir(
+        &base_data_dir.join("game_defs"),
+        base_data_dir,
+        &mut profiles,
+        &mut diagnostics,
+    );
+    load_recipes_from_dir(
+        &recipes_dir(base_data_dir),
+        base_data_dir,
+        &mut profiles,
+        &mut diagnostics,
+    );
 
     profiles
 }
@@ -295,5 +450,67 @@ slot_based = false
             detect_engine_from_game_dir(unity_dir.path()),
             (GameEngineKind::Unity, Some("BepInEx/plugins".to_string()))
         );
+    }
+
+    #[test]
+    fn loads_toml_and_json_recipes_overrides_builtin_and_rejects_bad_schema_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec_dir = recipes_dir(dir.path());
+        fs::create_dir_all(&rec_dir).unwrap();
+
+        fs::write(
+            rec_dir.join("override_silksong.json"),
+            r#"{
+  "schema_version": 1,
+  "id": "silksong",
+  "name": "Silksong Custom Recipe",
+  "engine": "unity",
+  "categories": [
+    {
+      "id": "Mods",
+      "label": "Plugins",
+      "target_dir": "BepInEx/plugins",
+      "file_patterns": ["*.*"],
+      "primary_file": "",
+      "slot_based": false
+    }
+  ],
+  "install_rules": [
+    {
+      "match": "**/*.dll",
+      "dest": "BepInEx/plugins/{filename}",
+      "category": "Mods",
+      "conflict_policy": "overwrite_slot"
+    }
+  ]
+}"#,
+        )
+        .unwrap();
+
+        fs::write(
+            rec_dir.join("future_schema.toml"),
+            r#"
+schema_version = 99
+id = "future_game"
+name = "Future Game"
+"#,
+        )
+        .unwrap();
+
+        let profiles = load_default_profiles(dir.path());
+        let silksong = profiles
+            .iter()
+            .find(|p| p.id == "silksong")
+            .expect("silksong override should exist");
+        assert_eq!(silksong.name, "Silksong Custom Recipe");
+        assert!(silksong
+            .recipe
+            .as_ref()
+            .is_some_and(|r| r.install_rules.len() == 1));
+        assert!(!profiles.iter().any(|p| p.id == "future_game"));
+
+        let diags = list_recipe_diagnostics(dir.path());
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].contains("schema_version=99"));
     }
 }

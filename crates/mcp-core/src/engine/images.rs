@@ -9,10 +9,10 @@ use std::{
 };
 
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+pub const MAX_COVER_DIMENSION: u32 = 1280;
 const MAX_DIMENSION: u32 = 8192;
 
-/// Bound both the compressed input and the decoded allocation before accepting an image.
-pub fn normalize(bytes: &[u8]) -> Result<Vec<u8>, AppError> {
+pub fn decode_bytes(bytes: &[u8]) -> Result<image::DynamicImage, AppError> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(AppError::Custom(
             "La imagen debe ocupar entre 1 byte y 20 MiB".into(),
@@ -38,9 +38,47 @@ pub fn normalize(bytes: &[u8]) -> Result<Vec<u8>, AppError> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
+    reader
         .decode()
-        .map_err(|e| AppError::Custom(format!("Imagen dañada o formato no compatible: {e}")))?;
+        .map_err(|e| AppError::Custom(format!("Imagen dañada o formato no compatible: {e}")))
+}
+
+pub fn decode_file(path: &Path) -> Result<image::DynamicImage, AppError> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_IMAGE_BYTES {
+        return Err(AppError::Custom("La imagen supera 20 MiB".into()));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+    decode_bytes(&bytes)
+}
+
+/// Encode cover/gallery image efficiently: JPEG q=88 for opaque photos, PNG when alpha is used.
+pub fn encode_for_storage(bytes: &[u8], max_dim: u32) -> Result<(Vec<u8>, &'static str), AppError> {
+    let mut image = decode_bytes(bytes)?;
+    if image.width() > max_dim || image.height() > max_dim {
+        image = image.thumbnail(max_dim, max_dim);
+    }
+    let has_transparency =
+        image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p[3] < 255);
+    let mut output = Cursor::new(Vec::new());
+    if has_transparency {
+        image
+            .write_to(&mut output, ImageFormat::Png)
+            .map_err(|e| AppError::Custom(format!("No se pudo codificar la portada PNG: {e}")))?;
+        Ok((output.into_inner(), "png"))
+    } else {
+        let rgb = image.to_rgb8();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 88);
+        rgb.write_with_encoder(encoder)
+            .map_err(|e| AppError::Custom(format!("No se pudo codificar la portada JPEG: {e}")))?;
+        Ok((output.into_inner(), "jpg"))
+    }
+}
+
+/// Bound both the compressed input and the decoded allocation before accepting an image.
+pub fn normalize(bytes: &[u8]) -> Result<Vec<u8>, AppError> {
+    let image = decode_bytes(bytes)?;
     let mut output = Cursor::new(Vec::new());
     let image = if image.width() > 1920 || image.height() > 1920 {
         image.thumbnail(1920, 1920)
@@ -158,7 +196,17 @@ pub fn store(
     name: &str,
     bytes: &[u8],
 ) -> Result<super::catalog::ModItem, AppError> {
-    let bytes = normalize(bytes)?;
+    store_with_origin(profile, category, name, bytes, true)
+}
+
+pub fn store_with_origin(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    bytes: &[u8],
+    is_custom: bool,
+) -> Result<super::catalog::ModItem, AppError> {
+    let (bytes, ext) = encode_for_storage(bytes, MAX_COVER_DIMENSION)?;
     let catalog_path = profile.get_library_dir().join("catalog.json");
     let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
     let item = catalog
@@ -170,26 +218,39 @@ pub fn store(
     })?;
     let directory = super::storage::checked_join(&library, &relative.to_string_lossy())?;
     std::fs::create_dir_all(&directory)?;
-    let target = super::storage::checked_join(&directory, "preview.png")?;
+    let target = super::storage::checked_join(&directory, &format!("preview.{ext}"))?;
     let previous = match std::fs::read(&target) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
     super::storage::atomic_write(&target, &bytes)?;
-    item.preview_image = Some(target.to_string_lossy().into_owned());
+    let mut removed_stale = Vec::new();
+    for alt_ext in ["png", "jpg", "jpeg", "webp"] {
+        if alt_ext != ext {
+            let alt = directory.join(format!("preview.{alt_ext}"));
+            if alt.is_file() {
+                let alt_str = alt.to_string_lossy().into_owned();
+                let _ = std::fs::remove_file(&alt);
+                removed_stale.push(alt_str);
+            }
+        }
+    }
     let target_str = target.to_string_lossy().into_owned();
+    item.preview_images.retain(|p| !removed_stale.contains(p));
+    item.preview_image = Some(target_str.clone());
     if !item.preview_images.contains(&target_str) {
         item.preview_images.insert(0, target_str);
     }
     item.preview_hidden = false;
+    item.preview_is_custom = is_custom;
     item.preview_revision = item.preview_revision.saturating_add(1);
     let updated = item.clone();
     if let Err(error) = catalog.save(&catalog_path) {
         if let Some(previous) = previous {
             super::storage::atomic_write(&target, &previous)?;
         } else {
-            std::fs::remove_file(&target)?;
+            let _ = std::fs::remove_file(&target);
         }
         return Err(error.into());
     }
@@ -202,7 +263,21 @@ pub fn add_gallery_image(
     name: &str,
     bytes: &[u8],
 ) -> Result<super::catalog::ModItem, AppError> {
-    let bytes = normalize(bytes)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    add_named_gallery_image(profile, category, name, &format!("gallery_{stamp}"), bytes)
+}
+
+pub fn add_named_gallery_image(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    stem: &str,
+    bytes: &[u8],
+) -> Result<super::catalog::ModItem, AppError> {
+    let (bytes, ext) = encode_for_storage(bytes, MAX_COVER_DIMENSION)?;
     let library = profile.get_library_dir();
     let catalog_path = library.join("catalog.json");
     let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
@@ -214,19 +289,23 @@ pub fn add_gallery_image(
     })?;
     let directory = super::storage::checked_join(&library, &relative.to_string_lossy())?;
     std::fs::create_dir_all(&directory)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let target = super::storage::checked_join(&directory, &format!("gallery_{stamp}.png"))?;
+    let safe_stem: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let safe_stem = if safe_stem.starts_with("gallery_") {
+        safe_stem
+    } else {
+        format!("gallery_{safe_stem}")
+    };
+    let target = super::storage::checked_join(&directory, &format!("{safe_stem}.{ext}"))?;
     super::storage::atomic_write(&target, &bytes)?;
     let target_str = target.to_string_lossy().into_owned();
     if !item.preview_images.contains(&target_str) {
         item.preview_images.push(target_str.clone());
     }
-    if item.preview_image.is_none() || item.preview_hidden {
+    if item.preview_image.is_none() && !item.preview_hidden {
         item.preview_image = Some(target_str);
-        item.preview_hidden = false;
     }
     item.preview_revision = item.preview_revision.saturating_add(1);
     let updated = item.clone();
@@ -259,6 +338,7 @@ pub fn set_active_preview(
     }
     item.preview_image = Some(candidate_str);
     item.preview_hidden = false;
+    item.preview_is_custom = true;
     item.preview_revision = item.preview_revision.saturating_add(1);
     let updated = item.clone();
     catalog.save(&catalog_path)?;
@@ -272,7 +352,7 @@ pub fn store_component_preview(
     component_id: &str,
     bytes: &[u8],
 ) -> Result<super::catalog::ModItem, AppError> {
-    let bytes = normalize(bytes)?;
+    let (bytes, ext) = encode_for_storage(bytes, MAX_COVER_DIMENSION)?;
     let library = profile.get_library_dir();
     let catalog_path = library.join("catalog.json");
     let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
@@ -288,8 +368,18 @@ pub fn store_component_preview(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
-    let target = super::storage::checked_join(&directory, &format!("preview_{safe_comp}.png"))?;
+    let target = super::storage::checked_join(&directory, &format!("preview_{safe_comp}.{ext}"))?;
     super::storage::atomic_write(&target, &bytes)?;
+    for alt_ext in ["png", "jpg", "jpeg", "webp"] {
+        if alt_ext != ext {
+            let alt = directory.join(format!("preview_{safe_comp}.{alt_ext}"));
+            if alt.is_file() {
+                let alt_str = alt.to_string_lossy().into_owned();
+                let _ = std::fs::remove_file(&alt);
+                item.preview_images.retain(|p| p != &alt_str);
+            }
+        }
+    }
     let target_str = target.to_string_lossy().into_owned();
     let comp = item
         .components
@@ -297,6 +387,57 @@ pub fn store_component_preview(
         .find(|c| c.id == component_id)
         .ok_or_else(|| AppError::NotFound(format!("Paquete '{component_id}' no encontrado")))?;
     comp.preview_image = Some(target_str.clone());
+    if !item.preview_images.contains(&target_str) {
+        item.preview_images.push(target_str);
+    }
+    item.preview_revision = item.preview_revision.saturating_add(1);
+    let updated = item.clone();
+    catalog.save(&catalog_path)?;
+    Ok(updated)
+}
+
+pub fn store_variant_preview(
+    profile: &super::profiles::GameProfile,
+    category: &str,
+    name: &str,
+    variant_id: &str,
+    bytes: &[u8],
+) -> Result<super::catalog::ModItem, AppError> {
+    let (bytes, ext) = encode_for_storage(bytes, MAX_COVER_DIMENSION)?;
+    let library = profile.get_library_dir();
+    let catalog_path = library.join("catalog.json");
+    let mut catalog = super::catalog::GameCatalog::load_or_create(&catalog_path)?;
+    let item = catalog
+        .get_mod_mut(category, name)
+        .ok_or_else(|| AppError::NotFound(format!("Mod {name} no encontrado")))?;
+    let relative = Path::new(&item.path).strip_prefix(&library).map_err(|_| {
+        AppError::OperationDenied("La portada debe guardarse en la biblioteca del juego".into())
+    })?;
+    let directory = super::storage::checked_join(&library, &relative.to_string_lossy())?;
+    std::fs::create_dir_all(&directory)?;
+    let safe_var: String = variant_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let target = super::storage::checked_join(&directory, &format!("preview_var_{safe_var}.{ext}"))?;
+    super::storage::atomic_write(&target, &bytes)?;
+    for alt_ext in ["png", "jpg", "jpeg", "webp"] {
+        if alt_ext != ext {
+            let alt = directory.join(format!("preview_var_{safe_var}.{alt_ext}"));
+            if alt.is_file() {
+                let alt_str = alt.to_string_lossy().into_owned();
+                let _ = std::fs::remove_file(&alt);
+                item.preview_images.retain(|p| p != &alt_str);
+            }
+        }
+    }
+    let target_str = target.to_string_lossy().into_owned();
+    let variant = item
+        .variants
+        .iter_mut()
+        .find(|v| v.id == variant_id)
+        .ok_or_else(|| AppError::NotFound(format!("Variante '{variant_id}' no encontrada")))?;
+    variant.preview_image = Some(target_str.clone());
     if !item.preview_images.contains(&target_str) {
         item.preview_images.push(target_str);
     }
@@ -342,6 +483,7 @@ pub fn remove(
     }
     item.preview_image = None;
     item.preview_hidden = true;
+    item.preview_is_custom = false;
     item.preview_revision = item.preview_revision.saturating_add(1);
     let updated = item.clone();
     if let Err(error) = catalog.save(&catalog_path) {
@@ -586,5 +728,80 @@ mod tests {
         let restored = cached_game_images(root.path(), "nier_automata");
         assert!(!restored.has_custom_cover);
         assert_eq!(restored.cover, Some(steam_cover));
+    }
+
+    #[test]
+    fn encode_for_storage_optimizes_opaque_to_jpeg_and_preserves_alpha_png_and_resizes() {
+        let opaque: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(1600, 900, |x, y| Rgba([(x % 255) as u8, (y % 255) as u8, 90, 255]));
+        let mut opaque_png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(opaque)
+            .write_to(&mut opaque_png, ImageFormat::Png)
+            .unwrap();
+        let (encoded_bytes, ext) =
+            encode_for_storage(&opaque_png.into_inner(), MAX_COVER_DIMENSION).unwrap();
+        assert_eq!(ext, "jpg");
+        let decoded = decode_bytes(&encoded_bytes).unwrap();
+        assert!(decoded.width() <= MAX_COVER_DIMENSION);
+        assert!(decoded.height() <= MAX_COVER_DIMENSION);
+
+        let transparent: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(64, 64, Rgba([10, 20, 30, 128]));
+        let mut trans_png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(transparent)
+            .write_to(&mut trans_png, ImageFormat::Png)
+            .unwrap();
+        let (_, trans_ext) =
+            encode_for_storage(&trans_png.into_inner(), MAX_COVER_DIMENSION).unwrap();
+        assert_eq!(trans_ext, "png");
+    }
+
+    #[test]
+    fn store_with_origin_tracks_custom_flag_and_cleans_stale_extension() {
+        use crate::engine::catalog::{GameCatalog, ModItem};
+        use crate::engine::game_defs::load_default_profiles;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.library_path = dir.path().join("library").to_string_lossy().into_owned();
+        let mod_dir = profile.get_library_dir().join("Paks").join("TestMod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        let stale_png = mod_dir.join("preview.png");
+        let transparent: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(16, 16, Rgba([10, 20, 30, 100]));
+        transparent.save(&stale_png).unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "TestMod".into(),
+            category: "Paks".into(),
+            files: vec!["test_P.pak".into()],
+            path: mod_dir.to_string_lossy().into_owned(),
+            preview_image: Some(stale_png.to_string_lossy().into_owned()),
+            preview_images: vec![stale_png.to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+        catalog
+            .save(&profile.get_library_dir().join("catalog.json"))
+            .unwrap();
+
+        let opaque: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(32, 32, Rgba([200, 100, 50, 255]));
+        let mut raw = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(opaque)
+            .write_to(&mut raw, ImageFormat::Png)
+            .unwrap();
+
+        let updated =
+            store_with_origin(&profile, "Paks", "TestMod", &raw.into_inner(), false).unwrap();
+        assert!(!updated.preview_is_custom);
+        assert!(updated.preview_image.as_deref().unwrap().ends_with("preview.jpg"));
+        assert!(!stale_png.exists());
+
+        let custom = store(&profile, "Paks", "TestMod", &std::fs::read(updated.preview_image.unwrap()).unwrap()).unwrap();
+        assert!(custom.preview_is_custom);
     }
 }

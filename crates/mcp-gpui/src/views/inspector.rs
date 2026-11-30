@@ -50,34 +50,82 @@ impl ModControlerApp {
                 self.ensure_image_loaded(c_img, item.preview_revision, cx);
             }
         }
+        for v in &item.variants {
+            if let Some(ref v_img) = v.preview_image {
+                self.ensure_image_loaded(v_img, item.preview_revision, cx);
+            }
+        }
 
         let is_active = self.is_mod_active(&item);
         let cat = item.category.clone();
         let name = item.name.clone();
+        let insp_key = crate::state::library::mod_key(&cat, &name);
+        let is_nsfw_blurred = self.blur_nsfw_covers
+            && item.nexus_adult_content
+            && !self.revealed_nsfw_keys.contains(&insp_key);
+        let inspector_w = (360.0 * self.ui_scale).min(460.0);
 
         if !item.preview_hidden {
             if let Some(ref p) = item.preview_image {
-                self.ensure_image_loaded(p, item.preview_revision, cx);
+                if is_nsfw_blurred {
+                    self.ensure_blurred_image_loaded(p, item.preview_revision, cx);
+                } else {
+                    self.ensure_image_loaded(p, item.preview_revision, cx);
+                }
             }
         }
 
         let cover_preview: AnyElement = if !item.preview_hidden {
             if let Some(ref path) = item.preview_image {
-                match self.image_cache.get(path, item.preview_revision) {
-                    Some(ImageEntry::Ready(img_ref)) => div()
-                        .w_full()
-                        .h(px(176.0))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .rounded(px(6.0))
-                        .bg(theme.colors.secondary)
-                        .child(
-                            img(img_ref.clone())
-                                .w_full()
-                                .h_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .into_any_element(),
+                let entry = if is_nsfw_blurred {
+                    self.image_cache.get_blurred(path, item.preview_revision)
+                } else {
+                    self.image_cache.get(path, item.preview_revision)
+                };
+                match entry {
+                    Some(ImageEntry::Ready(img_ref)) => {
+                        let key_btn = insp_key.clone();
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(176.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .rounded(px(6.0))
+                            .bg(theme.colors.secondary)
+                            .child(Self::render_cover_img(
+                                img_ref.clone(),
+                                (inspector_w - 28.0).max(180.0),
+                                176.0,
+                                &self.cover_fit_mode,
+                            ))
+                            .when(self.blur_nsfw_covers && item.nexus_adult_content, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_2()
+                                        .right_2()
+                                        .child(
+                                            Button::new("insp-toggle-nsfw")
+                                                .xsmall()
+                                                .secondary()
+                                                .label(if is_nsfw_blurred {
+                                                    "Mostrar +18"
+                                                } else {
+                                                    "Ocultar +18"
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !this.revealed_nsfw_keys.remove(&key_btn) {
+                                                        this.revealed_nsfw_keys
+                                                            .insert(key_btn.clone());
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                            })
+                            .into_any_element()
+                    }
                     Some(ImageEntry::Failed(err)) => div()
                         .w_full()
                         .h(px(140.0))
@@ -156,8 +204,7 @@ impl ModControlerApp {
         let name_del = name.clone();
         let name_copy = name.clone();
         let (nexus_title, _) = split_mod_title_and_tech_tag(&item.name);
-
-        let inspector_w = (360.0 * self.ui_scale).min(460.0);
+        let can_delete_component = item.components.len() >= 2;
         div()
             .w(px(inspector_w))
             .h_full()
@@ -491,12 +538,36 @@ impl ModControlerApp {
                                         .text_color(theme.colors.muted_foreground)
                                         .child("VARIANTES"),
                                 )
-                                .child(div().flex().flex_wrap().gap_1().children(
+                                .child(div().flex().flex_wrap().gap_1p5().children(
                                     item.variants.iter().map(|v| {
                                         let is_var = active_var.as_deref() == Some(&v.id);
                                         let cat_v = cat.clone();
                                         let name_v = name.clone();
                                         let var_id = v.id.clone();
+                                        let cat_vc = cat.clone();
+                                        let name_vc = name.clone();
+                                        let var_id_c = v.id.clone();
+                                        let cat_vp = cat.clone();
+                                        let name_vp = name.clone();
+                                        let var_id_p = v.id.clone();
+                                        let v_thumb = v.preview_image.as_ref().and_then(|p| {
+                                            match self.image_cache.get(p, item.preview_revision) {
+                                                Some(ImageEntry::Ready(img_ref)) => Some(
+                                                    div()
+                                                        .w(px(28.0))
+                                                        .h(px(20.0))
+                                                        .rounded(px(3.0))
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            img(img_ref.clone())
+                                                                .w_full()
+                                                                .h_full()
+                                                                .object_fit(ObjectFit::Cover),
+                                                        ),
+                                                ),
+                                                _ => None,
+                                            }
+                                        });
                                         let btn = Button::new(SharedString::from(format!(
                                             "var-{}",
                                             v.id
@@ -512,11 +583,55 @@ impl ModControlerApp {
                                                 cx,
                                             );
                                         }));
-                                        if is_var {
+                                        let btn = if is_var {
                                             btn.primary()
                                         } else {
                                             btn.outline()
-                                        }
+                                        };
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .when_some(v_thumb, |d, t| d.child(t))
+                                            .child(btn)
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "var-cov-{}",
+                                                    v.id
+                                                )))
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::FileImage)
+                                                .tooltip("Portada de variante")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.pick_and_set_variant_preview(
+                                                        cat_vc.clone(),
+                                                        name_vc.clone(),
+                                                        var_id_c.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "var-paste-{}",
+                                                    v.id
+                                                )))
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::Clipboard)
+                                                .tooltip("Pegar portada de variante")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.paste_variant_preview(
+                                                        cat_vp.clone(),
+                                                        name_vp.clone(),
+                                                        var_id_p.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
                                     }),
                                 )),
                         )
@@ -547,6 +662,24 @@ impl ModControlerApp {
                                     let cat_cov = cat.clone();
                                     let name_cov = name.clone();
                                     let comp_id_cov = c.id.clone();
+                                    let cat_paste_c = cat.clone();
+                                    let name_paste_c = name.clone();
+                                    let comp_id_paste = c.id.clone();
+                                    let cat_del_c = cat.clone();
+                                    let name_del_c = name.clone();
+                                    let comp_id_del = c.id.clone();
+                                    let can_remove_part = can_delete_component && c.source_subdir.is_some();
+                                    let mut sub_parts = vec![
+                                        c.category.clone(),
+                                        plural(c.files.len(), "archivo", "archivos"),
+                                    ];
+                                    if let Some(ref ncat) = c.nexus_category {
+                                        sub_parts.push(ncat.clone());
+                                    }
+                                    if let Some(ref nver) = c.nexus_version {
+                                        sub_parts.push(mcp_core::engine::nexus::format_nexus_version(nver));
+                                    }
+                                    let sub_meta = sub_parts.join(" · ");
                                     let comp_thumb: Option<AnyElement> =
                                         c.preview_image.as_ref().map(|img_path| {
                                             match self
@@ -610,15 +743,8 @@ impl ModControlerApp {
                                                                 .text_color(
                                                                     theme.colors.muted_foreground,
                                                                 )
-                                                                .child(format!(
-                                                                    "{} · {}",
-                                                                    c.category,
-                                                                    plural(
-                                                                        c.files.len(),
-                                                                        "archivo",
-                                                                        "archivos"
-                                                                    )
-                                                                )),
+                                                                .truncate()
+                                                                .child(sub_meta),
                                                         ),
                                                 ),
                                         )
@@ -626,7 +752,7 @@ impl ModControlerApp {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
+                                                .gap_1()
                                                 .flex_shrink_0()
                                                 .child(
                                                     Button::new(SharedString::from(format!(
@@ -649,6 +775,50 @@ impl ModControlerApp {
                                                         },
                                                     )),
                                                 )
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "comp-paste-{}",
+                                                        c.id
+                                                    )))
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(IconName::Clipboard)
+                                                    .tooltip("Pegar portada desde portapapeles")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.paste_component_preview(
+                                                                cat_paste_c.clone(),
+                                                                name_paste_c.clone(),
+                                                                comp_id_paste.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                )
+                                                .when(can_remove_part, |d| {
+                                                    d.child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "comp-del-{}",
+                                                            c.id
+                                                        )))
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(IconName::Trash)
+                                                        .tooltip("Eliminar esta parte del paquete")
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.remove_mod_component(
+                                                                    cat_del_c.clone(),
+                                                                    name_del_c.clone(),
+                                                                    comp_id_del.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                    )
+                                                })
                                                 .child(
                                                     Switch::new(SharedString::from(format!(
                                                         "comp-{}",

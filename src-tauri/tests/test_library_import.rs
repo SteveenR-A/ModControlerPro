@@ -38,11 +38,13 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf, GameProfile) {
             category: "2B".into(),
             files: vec!["variant/pl000d.dtt".into()],
             is_active: true,
+            ..Default::default()
         }],
         variants: vec![ModVariant {
             id: "variant".into(),
             name: "Variant".into(),
             files: vec!["variant/pl000d.dtt".into()],
+            ..Default::default()
         }],
         active_variant_id: Some("variant".into()),
         imported_at: 0,

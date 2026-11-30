@@ -479,6 +479,9 @@ impl SteamDetector {
                                 if let Some((app_id, name, install_dir)) =
                                     Self::parse_app_manifest(&content)
                                 {
+                                    if Self::is_non_game_steam_tool(app_id, &name, &install_dir) {
+                                        continue;
+                                    }
                                     let game_full_path =
                                         steamapps.join("common").join(&install_dir);
                                     let exists = game_full_path.is_dir();
@@ -547,6 +550,31 @@ impl SteamDetector {
 
         found_games
     }
+
+    /// Filtra runtimes de Proton, Steam Linux Runtime, redistributables y SteamVR.
+    pub fn is_non_game_steam_tool(app_id: u64, name: &str, install_dir: &str) -> bool {
+        if matches!(
+            app_id,
+            228980 | 1070560 | 1391110 | 1628350 | 1826330 | 1161040 | 1493710 | 2180100 | 250820
+        ) {
+            return true;
+        }
+        let n = name.trim().to_ascii_lowercase();
+        let d = install_dir.trim().to_ascii_lowercase();
+        let matches_pattern = |s: &str| {
+            s == "proton"
+                || s.starts_with("proton ")
+                || s.starts_with("proton-")
+                || s.starts_with("ge-proton")
+                || s.starts_with("steam linux runtime")
+                || s.starts_with("steamlinuxruntime")
+                || s.contains("steamworks common redistributables")
+                || s.contains("steamworks shared")
+                || s.contains("easyanticheat runtime")
+                || s.contains("battleye runtime")
+        };
+        matches_pattern(&n) || matches_pattern(&d)
+    }
 }
 
 #[cfg(test)]
@@ -590,5 +618,44 @@ mod tests {
         assert!(prefix.writable);
         assert_eq!(prefix.user_docs_dir, Some(docs));
         assert_eq!(prefix.proton_version.as_deref(), Some("9.0-4"));
+    }
+
+    #[test]
+    fn filters_proton_and_steam_runtime_tools_from_games() {
+        assert!(SteamDetector::is_non_game_steam_tool(
+            1493710,
+            "Proton Experimental",
+            "Proton - Experimental"
+        ));
+        assert!(SteamDetector::is_non_game_steam_tool(
+            2805730,
+            "Proton 9.0",
+            "Proton 9.0"
+        ));
+        assert!(SteamDetector::is_non_game_steam_tool(
+            1628350,
+            "Steam Linux Runtime 3.0 (sniper)",
+            "SteamLinuxRuntime_sniper"
+        ));
+        assert!(SteamDetector::is_non_game_steam_tool(
+            1826330,
+            "Proton EasyAntiCheat Runtime",
+            "Proton EasyAntiCheat Runtime"
+        ));
+        assert!(SteamDetector::is_non_game_steam_tool(
+            228980,
+            "Steamworks Common Redistributables",
+            "Steamworks Shared"
+        ));
+        assert!(!SteamDetector::is_non_game_steam_tool(
+            1030300,
+            "Hollow Knight: Silksong",
+            "Hollow Knight Silksong"
+        ));
+        assert!(!SteamDetector::is_non_game_steam_tool(
+            335300,
+            "DARK SOULS™ II: Scholar of the First Sin",
+            "Dark Souls II Scholar of the First Sin"
+        ));
     }
 }
