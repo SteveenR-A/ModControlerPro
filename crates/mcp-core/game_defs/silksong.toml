@@ -39,7 +39,7 @@ label = "BepInEx Framework"
 target_dir = ""
 file_patterns = ["*.*"]
 primary_file = ""
-slot_based = false
+slot_based = true
 
 [[categories]]
 id = "Skins"
@@ -69,7 +69,7 @@ ignore_files = [
 name = "BepInEx 5"
 required = true
 verify_files = ["BepInEx/core/BepInEx.Preloader.dll"]
-launch_hint_linux = "./run_bepinex.sh %command%"
+launch_hint_linux = "Nativo Linux: ./run_bepinex.sh %command% | Proton (Windows): WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"
 
 [[recipe.install_rules]]
 match = "BepInEx/**"

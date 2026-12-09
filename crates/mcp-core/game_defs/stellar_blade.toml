@@ -234,7 +234,20 @@ url = "https://github.com/UE4SS-RE/RE-UE4SS/releases"
 note = "Necesario para trajes CNS y scripts Lua (en Steam usa WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%)"
 
 [[recipe.dependencies]]
+name = "UE4SS"
+when_files_match = "*.dekcns.json"
+verify_game_file = "SB/Binaries/Win64/dwmapi.dll"
+url = "https://github.com/UE4SS-RE/RE-UE4SS/releases"
+note = "Necesario para trajes CNS (.dekcns.json) y scripts Lua (en Steam usa WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%)"
+
+[[recipe.dependencies]]
 name = "Custom Nanosuit System (CNS)"
 nexus_domain = "stellarblade"
 when_mod_name_matches = "*CNS*"
 note = "Framework necesario para mods marcados como CNS"
+
+[[recipe.dependencies]]
+name = "Custom Nanosuit System (CNS)"
+nexus_domain = "stellarblade"
+when_files_match = "*.dekcns.json"
+note = "Framework necesario para mods que incluyen archivos .dekcns.json"

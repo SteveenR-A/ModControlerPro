@@ -22,6 +22,7 @@ pub enum PaletteCommand {
     ScanUntracked,
     SafeVanillaReset,
     RefreshLibrary,
+    QuitApp,
 }
 
 impl ModControlerApp {
@@ -118,6 +119,12 @@ impl ModControlerApp {
             PaletteCommand::OpenSettingsSubtab(SettingsTab::Diagnostics, "Diagnóstico"),
         ));
         items.push((
+            "Ir a Editor de recetas".into(),
+            "Configuración".into(),
+            IconName::SlidersHorizontal,
+            PaletteCommand::OpenSettingsSubtab(SettingsTab::Recipes, "Editor de recetas"),
+        ));
+        items.push((
             "Ir a Copias de seguridad".into(),
             "Mantenimiento".into(),
             IconName::ArchiveRestore,
@@ -128,6 +135,12 @@ impl ModControlerApp {
             "Mantenimiento".into(),
             IconName::Clock,
             PaletteCommand::OpenSettingsSubtab(SettingsTab::Activity, "Historial"),
+        ));
+        items.push((
+            "Salir de ModControlerPro (Ctrl+Q)".into(),
+            "Aplicación".into(),
+            IconName::LogOut,
+            PaletteCommand::QuitApp,
         ));
 
         for g in &self.games {
@@ -234,6 +247,9 @@ impl ModControlerApp {
             }
             PaletteCommand::RefreshLibrary => {
                 self.manual_refresh_active_game(window, cx);
+            }
+            PaletteCommand::QuitApp => {
+                cx.quit();
             }
         }
     }

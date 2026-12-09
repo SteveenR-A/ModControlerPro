@@ -194,7 +194,7 @@ fn reset_preserves_official_archives_and_external_root_hooks() {
 }
 
 #[test]
-fn external_edit_prevents_deactivation_and_reset() {
+fn external_edit_is_preserved_on_deactivation_and_reset() {
     let temp = tempdir().unwrap();
     let p = profile(temp.path());
     let mut catalog = GameCatalog::default();
@@ -207,8 +207,11 @@ fn external_edit_prevents_deactivation_and_reset() {
     ModInstaller::activate_mod(&p, &catalog, "2B", "Pack").unwrap();
     let target = Path::new(&p.game_path).join("data/pl/pl000d.dat");
     fs::write(&target, b"user edit").unwrap();
-    assert!(ModInstaller::deactivate_mod(&p, &catalog, "2B", "Pack").is_err());
     assert!(ModInstaller::safe_vanilla_reset(&p).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"user edit");
+    let deact = ModInstaller::deactivate_mod(&p, &catalog, "2B", "Pack").unwrap();
+    assert!(deact.success);
+    assert!(deact.message.contains("pl000d.dat"));
     assert_eq!(fs::read(target).unwrap(), b"user edit");
 }
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.4.0)'
+        description: 'Release tag (e.g. v1.5.0)'
         required: false
         default: ''
 
@@ -89,7 +89,7 @@ jobs:
             tag="${{ inputs.tag }}"
           else
             ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/mcp-gpui/Cargo.toml | head -n1)
-            tag="v${ver:-1.4.0}"
+            tag="v${ver:-1.5.0}"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -114,9 +114,10 @@ jobs:
             ```
 
             ### Novedades:
-            - **Motor de recetas declarativas (TOML/JSON)** con soporte para reglas por mod (`mod_overrides`), dependencias automáticas (`dependencies`) y sincronización desde [`SteveenR-A/ModControlerPro-Recipes`](https://github.com/SteveenR-A/ModControlerPro-Recipes).
-            - **Redirección automática de dependencias faltantes** al descargar desde Nexus Mods.
-            - **Notificaciones mejoradas** con barra de severidad, deduplicación (`xN`) y acciones rápidas.
+            - **Editor de recetas integrado** en Configuración para editar, validar y restaurar recetas TOML/JSON sin salir de la app.
+            - **Filtros avanzados en Nexus Mods** por autor, uploader, descripción, Mod ID, descargas, endorsements, tamaño, orden ascendente/descendente y categorías dinámicas.
+            - **Salida rápida (`Ctrl+Q`)** disponible desde atajo global, menú de la barra de título y paleta de comandos.
+            - **Motor de recetas declarativas y mejoras por juego** (Silksong BepInEx `slot_based` + hint de Proton, detección automática de dependencias `*.dekcns.json` en Stellar Blade y sincronización desde [`SteveenR-A/ModControlerPro-Recipes`](https://github.com/SteveenR-A/ModControlerPro-Recipes)).
             - **Instalador `curl` + `mcp-update`** con verificación SHA-256, rollback atómico y timer opcional.
           draft: false
           prerelease: false

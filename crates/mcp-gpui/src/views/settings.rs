@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -113,6 +114,9 @@ impl ModControlerApp {
                 if self.active_game().is_some_and(|g| g.supports_reshade) {
                     self.load_reshade_status(window, cx);
                 }
+            }
+            SettingsTab::Recipes => {
+                self.load_active_recipe_into_editor(window, cx);
             }
             SettingsTab::Nexus => {
                 self.refresh_nexus_cache_size(cx);
@@ -265,6 +269,9 @@ impl ModControlerApp {
                         );
                     }
                     app.reload_games_and_refresh(window, cx);
+                    if app.settings_subtab == SettingsTab::Recipes {
+                        app.load_active_recipe_into_editor(window, cx);
+                    }
                 }
                 Err(e) => app.notify_user("error", e.to_string(), window, cx),
             });
@@ -308,6 +315,9 @@ impl ModControlerApp {
                             cx,
                         );
                         app.reload_games_and_refresh(window, cx);
+                        if app.settings_subtab == SettingsTab::Recipes {
+                            app.load_active_recipe_into_editor(window, cx);
+                        }
                     }
                     Err(e) => app.notify_user("error", e.to_string(), window, cx),
                 }
@@ -386,6 +396,7 @@ impl ModControlerApp {
         let theme = cx.theme().clone();
         let subtabs = [
             (SettingsTab::General, "General", IconName::FolderCog),
+            (SettingsTab::Recipes, "Recetas", IconName::SlidersHorizontal),
             (SettingsTab::Nexus, "Nexus Mods", IconName::KeyRound),
             (SettingsTab::Themes, "Apariencia", IconName::Palette),
             (SettingsTab::Diagnostics, "Diagnóstico", IconName::Stethoscope),
@@ -450,6 +461,7 @@ impl ModControlerApp {
                     .overflow_y_scrollbar()
                     .child(match self.settings_subtab {
                         SettingsTab::General => self.render_settings_general(window, cx).into_any_element(),
+                        SettingsTab::Recipes => self.render_settings_recipes(cx).into_any_element(),
                         SettingsTab::Nexus => self.render_settings_nexus(cx).into_any_element(),
                         SettingsTab::Themes => self.render_settings_themes(cx).into_any_element(),
                         SettingsTab::Diagnostics => self.render_settings_diagnostics(cx).into_any_element(),
@@ -560,6 +572,18 @@ impl ModControlerApp {
                                                     }),
                                             );
                                             menu = menu.separator();
+                                            let e = tools_entity.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Editar receta del juego...")
+                                                    .icon(Icon::new(IconName::SlidersHorizontal))
+                                                    .on_click(move |_, window, cx| {
+                                                        e.update(cx, |app, cx| {
+                                                            app.settings_subtab = SettingsTab::Recipes;
+                                                            app.refresh_settings_subtab_data(window, cx);
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            );
                                             let e = tools_entity.clone();
                                             menu = menu.item(
                                                 PopupMenuItem::new("Abrir carpeta de recetas (TOML/JSON)")
@@ -1054,6 +1078,340 @@ impl ModControlerApp {
                                     .child(spec.desc),
                             )
                     })),
+            )
+    }
+
+    pub fn load_active_recipe_into_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            self.recipe_editor_game_id = None;
+            self.recipe_editor_path = None;
+            self.recipe_editor_is_json = false;
+            self.recipe_editor_source_kind.clear();
+            self.recipe_editor_has_embedded = false;
+            self.recipe_editor_error = None;
+            return;
+        };
+        let core = self.core.clone();
+        let req_game_id = game_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.get_recipe_source_sync(&game_id) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                    return;
+                }
+                match res {
+                    Ok(doc) => {
+                        app.recipe_editor_game_id = Some(doc.game_id.clone());
+                        app.recipe_editor_path = Some(doc.file_path.clone());
+                        app.recipe_editor_is_json = doc.is_json;
+                        app.recipe_editor_source_kind = doc.source_kind.clone();
+                        app.recipe_editor_has_embedded = doc.has_embedded_default;
+                        app.recipe_editor_error = None;
+                        let content = doc.content;
+                        app.recipe_editor.update(cx, |ed, cx| {
+                            ed.set_value(content, window, cx);
+                        });
+                    }
+                    Err(e) => {
+                        app.recipe_editor_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_recipe_from_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        if self.recipe_editor_saving {
+            return;
+        }
+        let content = self.recipe_editor.read(cx).value().to_string();
+        let is_json = self.recipe_editor_is_json;
+        let core = self.core.clone();
+        let req_game_id = game_id.clone();
+        self.recipe_editor_saving = true;
+        self.recipe_editor_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.save_recipe_source_sync(&game_id, &content, is_json) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.recipe_editor_saving = false;
+                if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok((saved_path, count, diagnostics)) => {
+                        app.recipe_editor_path = Some(saved_path);
+                        app.recipe_editor_source_kind = "user".to_string();
+                        app.recipe_editor_error = None;
+                        app.reload_games_and_refresh(window, cx);
+                        if diagnostics.is_empty() {
+                            app.notify_user(
+                                "success",
+                                format!("Receta guardada y recargada ({count} perfiles activos)."),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            app.notify_user(
+                                "warning",
+                                format!(
+                                    "Receta guardada; advertencias en otras recetas: {}",
+                                    diagnostics.join(" | ")
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.recipe_editor_error = Some(msg.clone());
+                        app.notify_user("error", msg, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_recipe_from_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game_id) = self.active_game_id.clone() else {
+            return;
+        };
+        if self.recipe_editor_saving {
+            return;
+        }
+        let core = self.core.clone();
+        let req_game_id = game_id.clone();
+        self.recipe_editor_saving = true;
+        self.recipe_editor_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { core.reset_recipe_override_sync(&game_id) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.recipe_editor_saving = false;
+                if app.active_game_id.as_deref() != Some(req_game_id.as_str()) {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok((_count, _diagnostics)) => {
+                        app.reload_games_and_refresh(window, cx);
+                        app.load_active_recipe_into_editor(window, cx);
+                        app.notify_user(
+                            "success",
+                            "Receta restaurada a la versión predeterminada.",
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.recipe_editor_error = Some(msg.clone());
+                        app.notify_user("error", msg, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_settings_recipes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let active_game = self.active_game().cloned();
+        let source_label = match self.recipe_editor_source_kind.as_str() {
+            "user" => "Personalizada",
+            "embedded" => "Integrada",
+            "generated" => "Plantilla nueva",
+            _ => "Sin cargar",
+        };
+        let format_label = if self.recipe_editor_is_json {
+            "JSON"
+        } else {
+            "TOML"
+        };
+        let path_text = self
+            .recipe_editor_path
+            .clone()
+            .unwrap_or_else(|| "Selecciona un juego para editar su receta.".to_string());
+        let can_reset =
+            self.recipe_editor_source_kind == "user" && self.recipe_editor_has_embedded;
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .p_4()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(self.palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(div().text_base().font_semibold().child(
+                                                match active_game.as_ref() {
+                                                    Some(g) => format!("Editor de receta — {}", g.name),
+                                                    None => "Editor de receta".to_string(),
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded(px(4.0))
+                                                    .bg(self.palette.accent.opacity(0.14))
+                                                    .text_xs()
+                                                    .text_color(self.palette.accent)
+                                                    .child(format!("{source_label} · {format_label}")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .child(format!(
+                                                "Al guardar se valida el {format_label} y se recarga en caliente sin reiniciar. Archivo: {path_text}"
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        Button::new("recipes-save")
+                                            .small()
+                                            .primary()
+                                            .disabled(
+                                                active_game.is_none() || self.recipe_editor_saving,
+                                            )
+                                            .icon(IconName::Save)
+                                            .label(if self.recipe_editor_saving {
+                                                "Guardando..."
+                                            } else {
+                                                "Guardar y recargar"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_recipe_from_editor(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("recipes-reload-disk")
+                                            .small()
+                                            .outline()
+                                            .disabled(
+                                                active_game.is_none() || self.recipe_editor_saving,
+                                            )
+                                            .icon(IconName::RefreshCw)
+                                            .label("Recargar desde disco")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.load_active_recipe_into_editor(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("recipes-sync-github")
+                                            .small()
+                                            .outline()
+                                            .disabled(self.recipe_editor_saving)
+                                            .icon(IconName::HardDriveDownload)
+                                            .label("Sincronizar (GitHub)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.sync_remote_recipes(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("recipes-open-folder")
+                                            .small()
+                                            .outline()
+                                            .icon(IconName::FolderOpen)
+                                            .label("Abrir carpeta")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_recipes_folder(window, cx);
+                                            })),
+                                    )
+                                    .when(can_reset, |b| {
+                                        b.child(
+                                            Button::new("recipes-reset-default")
+                                                .small()
+                                                .ghost()
+                                                .disabled(self.recipe_editor_saving)
+                                                .icon(IconName::RotateCcw)
+                                                .label("Restaurar predeterminada")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.reset_recipe_from_editor(window, cx);
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when_some(self.recipe_editor_error.clone(), |d, err| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(self.palette.danger.opacity(0.6))
+                                .bg(self.palette.danger.opacity(0.1))
+                                .text_xs()
+                                .text_color(self.palette.danger)
+                                .child(err),
+                        )
+                    })
+                    .child(
+                        div()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.colors.border)
+                            .bg(theme.colors.background)
+                            .overflow_hidden()
+                            .child(Editor::new(&self.recipe_editor).h(px(460.0))),
+                    ),
             )
     }
 

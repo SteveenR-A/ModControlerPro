@@ -38,27 +38,270 @@ pub enum NexusSort {
     #[default]
     Endorsements,
     Downloads,
+    UniqueDownloads,
     Updated,
     Created,
+    Name,
+    Size,
+    LastComment,
+    Relevance,
+    Random,
 }
 
-impl NexusSort {
-    pub fn label(self) -> &'static str {
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NexusSortDirection {
+    #[default]
+    Desc,
+    Asc,
+}
+
+impl NexusSortDirection {
+    pub fn as_graphql_str(self) -> &'static str {
         match self {
-            Self::Endorsements => "Populares",
-            Self::Downloads => "Más descargados",
-            Self::Updated => "Actualizados",
-            Self::Created => "Más nuevos",
+            Self::Desc => "DESC",
+            Self::Asc => "ASC",
         }
     }
 
-    fn as_graphql_sort(self) -> serde_json::Value {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Endorsements => json!([{ "endorsements": { "direction": "DESC" } }]),
-            Self::Downloads => json!([{ "downloads": { "direction": "DESC" } }]),
-            Self::Updated => json!([{ "updatedAt": { "direction": "DESC" } }]),
-            Self::Created => json!([{ "createdAt": { "direction": "DESC" } }]),
+            Self::Desc => "Descendente",
+            Self::Asc => "Ascendente",
         }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Desc => Self::Asc,
+            Self::Asc => Self::Desc,
+        }
+    }
+}
+
+impl NexusSort {
+    pub fn all() -> &'static [NexusSort] {
+        &[
+            Self::Endorsements,
+            Self::Downloads,
+            Self::UniqueDownloads,
+            Self::Updated,
+            Self::Created,
+            Self::Name,
+            Self::Size,
+            Self::LastComment,
+            Self::Relevance,
+            Self::Random,
+        ]
+    }
+
+    pub fn supports_direction(self) -> bool {
+        !matches!(self, Self::Random)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Endorsements => "Populares (Endorsements)",
+            Self::Downloads => "Más descargados",
+            Self::UniqueDownloads => "Descargas únicas",
+            Self::Updated => "Actualizados",
+            Self::Created => "Más nuevos",
+            Self::Name => "Nombre",
+            Self::Size => "Tamaño",
+            Self::LastComment => "Último comentario",
+            Self::Relevance => "Relevancia",
+            Self::Random => "Aleatorio",
+        }
+    }
+
+    pub fn as_graphql_sort(self, direction: NexusSortDirection) -> serde_json::Value {
+        let dir = direction.as_graphql_str();
+        match self {
+            Self::Endorsements => json!([{ "endorsements": { "direction": dir } }]),
+            Self::Downloads => json!([{ "downloads": { "direction": dir } }]),
+            Self::UniqueDownloads => json!([{ "uniqueDownloads": { "direction": dir } }]),
+            Self::Updated => json!([{ "updatedAt": { "direction": dir } }]),
+            Self::Created => json!([{ "createdAt": { "direction": dir } }]),
+            Self::Name => json!([{ "name": { "direction": dir } }]),
+            Self::Size => json!([{ "size": { "direction": dir } }]),
+            Self::LastComment => json!([{ "lastComment": { "direction": dir } }]),
+            Self::Relevance => json!([{ "relevance": { "direction": dir } }]),
+            Self::Random => json!([{ "random": {} }]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NexusAdultFilter {
+    #[default]
+    Exclude,
+    IncludeAll,
+    OnlyAdult,
+}
+
+impl NexusAdultFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exclude => "Sin +18",
+            Self::IncludeAll => "Con +18",
+            Self::OnlyAdult => "Solo +18",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Exclude => Self::IncludeAll,
+            Self::IncludeAll => Self::OnlyAdult,
+            Self::OnlyAdult => Self::Exclude,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NexusTimeRange {
+    #[default]
+    Any,
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+    Last90Days,
+    LastYear,
+}
+
+impl NexusTimeRange {
+    pub fn all() -> &'static [NexusTimeRange] {
+        &[
+            Self::Any,
+            Self::Last24Hours,
+            Self::Last7Days,
+            Self::Last30Days,
+            Self::Last90Days,
+            Self::LastYear,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Cualquier fecha",
+            Self::Last24Hours => "Últimas 24 h",
+            Self::Last7Days => "Últimos 7 días",
+            Self::Last30Days => "Últimos 30 días",
+            Self::Last90Days => "Últimos 90 días",
+            Self::LastYear => "Último año",
+        }
+    }
+
+    pub fn min_unix_timestamp(self, now_unix: u64) -> Option<u64> {
+        let secs = match self {
+            Self::Any => return None,
+            Self::Last24Hours => 86_400,
+            Self::Last7Days => 7 * 86_400,
+            Self::Last30Days => 30 * 86_400,
+            Self::Last90Days => 90 * 86_400,
+            Self::LastYear => 365 * 86_400,
+        };
+        Some(now_unix.saturating_sub(secs))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NexusFacetItem {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NexusGameFacets {
+    pub categories: Vec<NexusFacetItem>,
+    pub tags: Vec<NexusFacetItem>,
+    pub languages: Vec<NexusFacetItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NexusBrowseFilters {
+    pub category: Option<String>,
+    pub language: Option<String>,
+    pub include_tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    pub author: Option<String>,
+    pub uploader: Option<String>,
+    pub description: Option<String>,
+    pub mod_id: Option<u64>,
+    pub adult: NexusAdultFilter,
+    pub has_updated: Option<bool>,
+    pub supports_vortex: Option<bool>,
+    pub direct_download_enabled: Option<bool>,
+    pub min_downloads: Option<u64>,
+    pub max_downloads: Option<u64>,
+    pub min_endorsements: Option<u64>,
+    pub max_endorsements: Option<u64>,
+    pub min_file_size_kb: Option<u64>,
+    pub max_file_size_kb: Option<u64>,
+    pub created_within: NexusTimeRange,
+    pub updated_within: NexusTimeRange,
+}
+
+impl NexusBrowseFilters {
+    pub fn active_count(&self) -> usize {
+        let mut count = 0;
+        if self.category.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            count += 1;
+        }
+        if self.language.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            count += 1;
+        }
+        count += self.include_tags.len();
+        count += self.exclude_tags.len();
+        if self.author.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            count += 1;
+        }
+        if self.uploader.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            count += 1;
+        }
+        if self.description.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            count += 1;
+        }
+        if self.mod_id.is_some() {
+            count += 1;
+        }
+        if self.adult != NexusAdultFilter::Exclude {
+            count += 1;
+        }
+        if self.has_updated.is_some() {
+            count += 1;
+        }
+        if self.supports_vortex.is_some() {
+            count += 1;
+        }
+        if self.direct_download_enabled.is_some() {
+            count += 1;
+        }
+        if self.min_downloads.is_some() || self.max_downloads.is_some() {
+            count += 1;
+        }
+        if self.min_endorsements.is_some() || self.max_endorsements.is_some() {
+            count += 1;
+        }
+        if self.min_file_size_kb.is_some() || self.max_file_size_kb.is_some() {
+            count += 1;
+        }
+        if self.created_within != NexusTimeRange::Any {
+            count += 1;
+        }
+        if self.updated_within != NexusTimeRange::Any {
+            count += 1;
+        }
+        count
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.active_count() == 0
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -67,7 +310,8 @@ pub struct NexusBrowseQuery {
     pub game_domain: String,
     pub search: Option<String>,
     pub sort: NexusSort,
-    pub include_adult: bool,
+    pub sort_direction: NexusSortDirection,
+    pub filters: NexusBrowseFilters,
     pub offset: u32,
     pub count: u32,
 }
@@ -339,6 +583,7 @@ fn try_secret_tool_clear() -> bool {
 pub struct NexusClient {
     http: reqwest::Client,
     game_id_cache: Arc<Mutex<HashMap<String, u64>>>,
+    facets_cache: Arc<Mutex<HashMap<String, NexusGameFacets>>>,
 }
 
 impl Default for NexusClient {
@@ -358,6 +603,7 @@ impl NexusClient {
         Self {
             http,
             game_id_cache: Arc::new(Mutex::new(HashMap::new())),
+            facets_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -405,23 +651,11 @@ impl NexusClient {
             ));
         }
 
-        let mut filter = serde_json::Map::new();
-        filter.insert(
-            "gameDomainName".to_string(),
-            json!([{ "value": domain, "op": "EQUALS" }]),
-        );
-        if !query.include_adult {
-            filter.insert(
-                "adultContent".to_string(),
-                json!([{ "value": false, "op": "EQUALS" }]),
-            );
-        }
-        if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            filter.insert(
-                "name".to_string(),
-                json!([{ "value": search, "op": "WILDCARD" }]),
-            );
-        }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let filter_json = build_browse_mods_filter_json(query, now_unix);
 
         let gql = r#"
             query BrowseMods($filter: ModsFilter, $sort: [ModsSort!], $offset: Int, $count: Int) {
@@ -450,8 +684,8 @@ impl NexusClient {
         let payload = json!({
             "query": gql,
             "variables": {
-                "filter": serde_json::Value::Object(filter),
-                "sort": query.sort.as_graphql_sort(),
+                "filter": filter_json,
+                "sort": query.sort.as_graphql_sort(query.sort_direction),
                 "offset": query.offset,
                 "count": query.count.clamp(1, 50),
             }
@@ -459,6 +693,51 @@ impl NexusClient {
 
         let body = self.post_graphql(&payload, api_key).await?;
         parse_browse_mods_response(&body, domain)
+    }
+
+    pub async fn fetch_game_facets(
+        &self,
+        game_domain: &str,
+        api_key: Option<&str>,
+    ) -> Result<NexusGameFacets, AppError> {
+        let domain = game_domain.trim();
+        if domain.is_empty() {
+            return Err(AppError::Custom(
+                "Este juego no tiene un dominio de Nexus Mods configurado.".into(),
+            ));
+        }
+        let cache_key = domain.to_ascii_lowercase();
+        if let Ok(guard) = self.facets_cache.lock() {
+            if let Some(cached) = guard.get(&cache_key) {
+                return Ok(cached.clone());
+            }
+        }
+
+        let gql = r#"
+            query GameFacets($filter: ModsFilter) {
+              mods(
+                filter: $filter,
+                facets: { categoryName: [], tag: [], languageName: [] },
+                count: 1
+              ) {
+                facetsData
+              }
+            }
+        "#;
+        let payload = json!({
+            "query": gql,
+            "variables": {
+                "filter": {
+                    "gameDomainName": [{ "value": domain, "op": "EQUALS" }]
+                }
+            }
+        });
+        let body = self.post_graphql(&payload, api_key).await?;
+        let facets = parse_game_facets_response(&body)?;
+        if let Ok(mut guard) = self.facets_cache.lock() {
+            guard.insert(cache_key, facets.clone());
+        }
+        Ok(facets)
     }
 
     async fn resolve_cached_game_id(
@@ -1368,6 +1647,209 @@ fn node_to_summary(node: GqlModNode, fallback_domain: &str) -> NexusModSummary {
         category_name: node.mod_category.map(|c| c.name),
         updated_at: node.updated_at,
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameFacetsData {
+    mods: GameFacetsConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameFacetsConnection {
+    #[serde(default)]
+    facets_data: Option<serde_json::Value>,
+}
+
+fn push_string_filter(
+    filter: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    raw: Option<&str>,
+    allow_wildcard: bool,
+) {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let op = if allow_wildcard && val.chars().count() >= 2 {
+        "WILDCARD"
+    } else {
+        "EQUALS"
+    };
+    filter.insert(field.to_string(), json!([{ "value": val, "op": op }]));
+}
+
+fn push_int_range_filter(
+    filter: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    min_val: Option<u64>,
+    max_val: Option<u64>,
+) {
+    let mut clauses = Vec::new();
+    if let Some(v) = min_val {
+        clauses.push(json!({ "value": v.min(i32::MAX as u64), "op": "GTE" }));
+    }
+    if let Some(v) = max_val {
+        clauses.push(json!({ "value": v.min(i32::MAX as u64), "op": "LTE" }));
+    }
+    if !clauses.is_empty() {
+        filter.insert(field.to_string(), serde_json::Value::Array(clauses));
+    }
+}
+
+fn push_bool_filter(
+    filter: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    val: Option<bool>,
+) {
+    if let Some(b) = val {
+        filter.insert(field.to_string(), json!([{ "value": b, "op": "EQUALS" }]));
+    }
+}
+
+pub fn build_browse_mods_filter_json(
+    query: &NexusBrowseQuery,
+    now_unix: u64,
+) -> serde_json::Value {
+    let mut filter = serde_json::Map::new();
+    filter.insert(
+        "gameDomainName".to_string(),
+        json!([{ "value": query.game_domain.trim(), "op": "EQUALS" }]),
+    );
+
+    push_string_filter(&mut filter, "name", query.search.as_deref(), true);
+
+    let f = &query.filters;
+    push_string_filter(&mut filter, "categoryName", f.category.as_deref(), false);
+    push_string_filter(&mut filter, "languageName", f.language.as_deref(), false);
+    push_string_filter(&mut filter, "author", f.author.as_deref(), true);
+    push_string_filter(&mut filter, "uploader", f.uploader.as_deref(), true);
+
+    if let Some(desc) = f
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        filter.insert(
+            "description".to_string(),
+            json!([{ "value": desc, "op": "MATCHES" }]),
+        );
+    }
+
+    if let Some(mod_id) = f.mod_id {
+        filter.insert(
+            "modId".to_string(),
+            json!([{ "value": mod_id.to_string(), "op": "EQUALS" }]),
+        );
+    }
+
+    let mut tag_clauses = Vec::new();
+    for t in &f.include_tags {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            tag_clauses.push(json!({ "value": trimmed, "op": "EQUALS" }));
+        }
+    }
+    for t in &f.exclude_tags {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            tag_clauses.push(json!({ "value": trimmed, "op": "NOT_EQUALS" }));
+        }
+    }
+    if !tag_clauses.is_empty() {
+        filter.insert("tag".to_string(), serde_json::Value::Array(tag_clauses));
+    }
+
+    match f.adult {
+        NexusAdultFilter::Exclude => {
+            filter.insert(
+                "adultContent".to_string(),
+                json!([{ "value": false, "op": "EQUALS" }]),
+            );
+        }
+        NexusAdultFilter::OnlyAdult => {
+            filter.insert(
+                "adultContent".to_string(),
+                json!([{ "value": true, "op": "EQUALS" }]),
+            );
+        }
+        NexusAdultFilter::IncludeAll => {}
+    }
+
+    push_bool_filter(&mut filter, "hasUpdated", f.has_updated);
+    push_bool_filter(&mut filter, "supportsVortex", f.supports_vortex);
+    push_bool_filter(&mut filter, "directDownloadEnabled", f.direct_download_enabled);
+
+    push_int_range_filter(&mut filter, "downloads", f.min_downloads, f.max_downloads);
+    push_int_range_filter(
+        &mut filter,
+        "endorsements",
+        f.min_endorsements,
+        f.max_endorsements,
+    );
+    push_int_range_filter(
+        &mut filter,
+        "fileSize",
+        f.min_file_size_kb,
+        f.max_file_size_kb,
+    );
+
+    if let Some(ts) = f.created_within.min_unix_timestamp(now_unix) {
+        filter.insert(
+            "createdAt".to_string(),
+            json!([{ "value": ts.to_string(), "op": "GTE" }]),
+        );
+    }
+    if let Some(ts) = f.updated_within.min_unix_timestamp(now_unix) {
+        filter.insert(
+            "updatedAt".to_string(),
+            json!([{ "value": ts.to_string(), "op": "GTE" }]),
+        );
+    }
+
+    serde_json::Value::Object(filter)
+}
+
+fn parse_facet_bucket(map_val: Option<&serde_json::Value>) -> Vec<NexusFacetItem> {
+    let Some(obj) = map_val.and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut items: Vec<NexusFacetItem> = obj
+        .iter()
+        .filter_map(|(name, count_val)| {
+            let trimmed = name.trim();
+            let count = count_val.as_u64()?;
+            if trimmed.is_empty() || count == 0 {
+                return None;
+            }
+            Some(NexusFacetItem {
+                name: trimmed.to_string(),
+                count,
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    items
+}
+
+pub fn parse_game_facets_response(raw: &str) -> Result<NexusGameFacets, AppError> {
+    let parsed: GqlResponse<GameFacetsData> = serde_json::from_str(raw)
+        .map_err(|e| AppError::Custom(format!("Error parseando facetas Nexus: {e}")))?;
+    if let Some(err) = parsed.errors.first() {
+        return Err(AppError::Custom(format!("Nexus API: {}", err.message)));
+    }
+    let data = parsed
+        .data
+        .ok_or_else(|| AppError::Custom("Respuesta vacía de facetas Nexus".into()))?;
+    let Some(facets_obj) = data.mods.facets_data.as_ref().and_then(|v| v.as_object()) else {
+        return Ok(NexusGameFacets::default());
+    };
+    Ok(NexusGameFacets {
+        categories: parse_facet_bucket(facets_obj.get("categoryName")),
+        tags: parse_facet_bucket(facets_obj.get("tag")),
+        languages: parse_facet_bucket(facets_obj.get("languageName")),
+    })
 }
 
 pub fn parse_browse_mods_response(raw: &str, domain: &str) -> Result<NexusBrowsePage, AppError> {
@@ -2374,5 +2856,189 @@ mod tests {
         let gql = r#"{"data":{"games":{"nodes":[{"id":482,"domainName":"darksouls2","name":"Dark Souls 2"}]}}}"#;
         let matched = parse_games_lookup_response(gql, "DARK SOULS II").unwrap();
         assert_eq!(matched.as_deref(), Some("darksouls2"));
+    }
+
+    #[test]
+    fn builds_full_graphql_filter_and_handles_short_wildcards_and_bounds() {
+        let query = NexusBrowseQuery {
+            game_domain: "nierautomata".to_string(),
+            search: Some(" 2B ".to_string()),
+            sort: NexusSort::Downloads,
+            sort_direction: NexusSortDirection::Desc,
+            filters: NexusBrowseFilters {
+                category: Some("Characters".to_string()),
+                language: Some("English".to_string()),
+                include_tags: vec!["Textures".to_string()],
+                exclude_tags: vec!["Sexualised".to_string()],
+                author: Some("A".to_string()),
+                uploader: Some("Petrarca22".to_string()),
+                description: Some("hd texture".to_string()),
+                mod_id: Some(30),
+                adult: NexusAdultFilter::OnlyAdult,
+                has_updated: Some(true),
+                supports_vortex: Some(false),
+                direct_download_enabled: Some(true),
+                min_downloads: Some(100),
+                max_downloads: Some(u64::MAX),
+                min_endorsements: Some(10),
+                max_endorsements: None,
+                min_file_size_kb: Some(512),
+                max_file_size_kb: Some(4096),
+                created_within: NexusTimeRange::Last30Days,
+                updated_within: NexusTimeRange::Last7Days,
+            },
+            offset: 0,
+            count: 24,
+        };
+
+        let now_unix = 1_700_000_000;
+        let built = build_browse_mods_filter_json(&query, now_unix);
+        let obj = built.as_object().unwrap();
+
+        assert_eq!(
+            obj["gameDomainName"],
+            json!([{ "value": "nierautomata", "op": "EQUALS" }])
+        );
+        assert_eq!(obj["name"], json!([{ "value": "2B", "op": "WILDCARD" }]));
+        assert_eq!(obj["author"], json!([{ "value": "A", "op": "EQUALS" }]));
+        assert_eq!(
+            obj["uploader"],
+            json!([{ "value": "Petrarca22", "op": "WILDCARD" }])
+        );
+        assert_eq!(
+            obj["description"],
+            json!([{ "value": "hd texture", "op": "MATCHES" }])
+        );
+        assert_eq!(obj["modId"], json!([{ "value": "30", "op": "EQUALS" }]));
+        assert_eq!(
+            obj["categoryName"],
+            json!([{ "value": "Characters", "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["languageName"],
+            json!([{ "value": "English", "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["tag"],
+            json!([
+                { "value": "Textures", "op": "EQUALS" },
+                { "value": "Sexualised", "op": "NOT_EQUALS" }
+            ])
+        );
+        assert_eq!(
+            obj["adultContent"],
+            json!([{ "value": true, "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["hasUpdated"],
+            json!([{ "value": true, "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["supportsVortex"],
+            json!([{ "value": false, "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["directDownloadEnabled"],
+            json!([{ "value": true, "op": "EQUALS" }])
+        );
+        assert_eq!(
+            obj["downloads"],
+            json!([
+                { "value": 100, "op": "GTE" },
+                { "value": i32::MAX as u64, "op": "LTE" }
+            ])
+        );
+        assert_eq!(
+            obj["endorsements"],
+            json!([{ "value": 10, "op": "GTE" }])
+        );
+        assert_eq!(
+            obj["fileSize"],
+            json!([
+                { "value": 512, "op": "GTE" },
+                { "value": 4096, "op": "LTE" }
+            ])
+        );
+        assert_eq!(
+            obj["createdAt"],
+            json!([{ "value": (now_unix - 30 * 86_400).to_string(), "op": "GTE" }])
+        );
+        assert_eq!(
+            obj["updatedAt"],
+            json!([{ "value": (now_unix - 7 * 86_400).to_string(), "op": "GTE" }])
+        );
+
+        let default_query = NexusBrowseQuery {
+            game_domain: "nierautomata".to_string(),
+            search: None,
+            sort: NexusSort::Endorsements,
+            sort_direction: NexusSortDirection::Desc,
+            filters: NexusBrowseFilters::default(),
+            offset: 0,
+            count: 24,
+        };
+        let default_built = build_browse_mods_filter_json(&default_query, now_unix);
+        assert_eq!(
+            default_built,
+            json!({
+                "gameDomainName": [{ "value": "nierautomata", "op": "EQUALS" }],
+                "adultContent": [{ "value": false, "op": "EQUALS" }]
+            })
+        );
+    }
+
+    #[test]
+    fn builds_all_graphql_sort_variants_and_parses_facets() {
+        for sort in NexusSort::all() {
+            let desc = sort.as_graphql_sort(NexusSortDirection::Desc);
+            let asc = sort.as_graphql_sort(NexusSortDirection::Asc);
+            if *sort == NexusSort::Random {
+                assert_eq!(desc, json!([{ "random": {} }]));
+                assert_eq!(asc, json!([{ "random": {} }]));
+            } else {
+                let arr = desc.as_array().unwrap();
+                let obj = arr[0].as_object().unwrap();
+                let inner = obj.values().next().unwrap();
+                assert_eq!(inner["direction"], "DESC");
+                let arr_asc = asc.as_array().unwrap();
+                let inner_asc = arr_asc[0].as_object().unwrap().values().next().unwrap();
+                assert_eq!(inner_asc["direction"], "ASC");
+            }
+        }
+
+        let raw_facets = r#"{
+          "data": {
+            "mods": {
+              "facetsData": {
+                "categoryName": { "Weapons": 10, "Characters": 30, "Empty": 0 },
+                "tag": { "Replacer": 5, "Textures": 20, "Alpha": 20 },
+                "languageName": { "Spanish": 4, "English": 100 }
+              }
+            }
+          }
+        }"#;
+        let facets = parse_game_facets_response(raw_facets).unwrap();
+        assert_eq!(
+            facets.categories,
+            vec![
+                NexusFacetItem { name: "Characters".to_string(), count: 30 },
+                NexusFacetItem { name: "Weapons".to_string(), count: 10 },
+            ]
+        );
+        assert_eq!(
+            facets.tags,
+            vec![
+                NexusFacetItem { name: "Alpha".to_string(), count: 20 },
+                NexusFacetItem { name: "Textures".to_string(), count: 20 },
+                NexusFacetItem { name: "Replacer".to_string(), count: 5 },
+            ]
+        );
+        assert_eq!(
+            facets.languages,
+            vec![
+                NexusFacetItem { name: "English".to_string(), count: 100 },
+                NexusFacetItem { name: "Spanish".to_string(), count: 4 },
+            ]
+        );
     }
 }

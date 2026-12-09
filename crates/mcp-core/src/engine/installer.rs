@@ -366,13 +366,12 @@ impl ModInstaller {
                     }
                     continue;
                 }
-                let matching = |r: &str, d: &Deployment| {
+                let file_exists = |r: &str| {
                     checked_join_case_insensitive(&profile.get_active_game_dir(), r)
                         .ok()
-                        .and_then(|(p, _)| cache.get_hash(&p))
-                        .is_some_and(|h| h == d.hash)
+                        .is_some_and(|(p, _)| p.is_file())
                 };
-                item.is_active = owned.iter().all(|(r, d)| matching(r, d));
+                item.is_active = owned.iter().any(|(r, _)| file_exists(r));
                 let mod_root = Path::new(&item.path);
                 for component in &mut item.components {
                     let files: Vec<_> = owned
@@ -401,7 +400,7 @@ impl ModInstaller {
                         })
                         .collect();
                     component.is_active =
-                        !files.is_empty() && files.iter().all(|(r, d)| matching(r, d));
+                        !files.is_empty() && files.iter().any(|(r, _)| file_exists(r));
                 }
             }
         }
@@ -615,6 +614,59 @@ impl ModInstaller {
             return None;
         }
         Some(name.to_string())
+    }
+
+    fn normalize_unity_customizer_skin_target(
+        base: &str,
+        skin_pack_name: &str,
+        deploy_rel: &str,
+        name: &str,
+    ) -> String {
+        let norm = deploy_rel.replace('\\', "/");
+        let mut stripped = norm.trim_start_matches('/');
+        loop {
+            let low = stripped.to_ascii_lowercase();
+            if let Some(rest) = low
+                .strip_prefix("hollow knight silksong_data/mods/customizer/")
+                .map(|r| &stripped[stripped.len() - r.len()..])
+            {
+                stripped = rest.trim_start_matches('/');
+                continue;
+            }
+            if let Some(rest) = low
+                .strip_prefix("mods/customizer/")
+                .map(|r| &stripped[stripped.len() - r.len()..])
+            {
+                stripped = rest.trim_start_matches('/');
+                continue;
+            }
+            if let Some(rest) = low
+                .strip_prefix("customizer/")
+                .map(|r| &stripped[stripped.len() - r.len()..])
+            {
+                stripped = rest.trim_start_matches('/');
+                continue;
+            }
+            break;
+        }
+        let base = base.trim_matches('/');
+        let pack = skin_pack_name.trim_matches('/');
+        if !stripped.contains('/') {
+            if name.eq_ignore_ascii_case("active.txt") {
+                format!("{base}/{pack}/active.txt")
+            } else if name.to_ascii_lowercase().ends_with(".png") {
+                format!("{base}/{pack}/Texture2D/{name}")
+            } else {
+                format!("{base}/{pack}/{name}")
+            }
+        } else {
+            let pack_prefix = format!("{}/", pack.to_ascii_lowercase());
+            if stripped.to_ascii_lowercase().starts_with(&pack_prefix) {
+                format!("{base}/{stripped}")
+            } else {
+                format!("{base}/{pack}/{stripped}")
+            }
+        }
     }
 
     fn matches_any_variant_dir(rel: &str, item: &ModItem) -> bool {
@@ -834,6 +886,31 @@ impl ModInstaller {
             .iter()
             .find(|c| c.id == "Skins")
             .map(|c| c.target_dir.trim_matches('/').to_string());
+        let skin_pack_name = if unity_is_customizer_skin {
+            let mut top_dirs: HashSet<String> = HashSet::new();
+            for (deploy_rel, _, _, _, _) in &candidates {
+                let norm = deploy_rel.replace('\\', "/");
+                let trimmed = norm.trim_start_matches('/');
+                if let Some((first, _)) = trimmed.split_once('/') {
+                    let low = first.to_ascii_lowercase();
+                    if !first.is_empty()
+                        && !matches!(
+                            low.as_str(),
+                            "customizer" | "mods" | "texture2d" | "hollow knight silksong_data"
+                        )
+                    {
+                        top_dirs.insert(first.to_string());
+                    }
+                }
+            }
+            if top_dirs.len() == 1 {
+                top_dirs.into_iter().next().unwrap()
+            } else {
+                Self::sanitize_single_dir_name(&item.name)
+            }
+        } else {
+            String::new()
+        };
 
         for (deploy_rel, name, category, cat, source) in candidates {
             let (target, backup_existing, conflict_policy, executable) =
@@ -848,8 +925,22 @@ impl ModInstaller {
                     ) else {
                         continue;
                     };
+                    let target_rel = if unity_is_customizer_skin {
+                        let base = unity_skins_target
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
+                        Self::normalize_unity_customizer_skin_target(
+                            base,
+                            &skin_pack_name,
+                            &resolved.target_rel,
+                            &name,
+                        )
+                    } else {
+                        resolved.target_rel
+                    };
                     (
-                        resolved.target_rel,
+                        target_rel,
                         resolved.backup_existing,
                         resolved.conflict_policy,
                         resolved.executable,
@@ -888,12 +979,13 @@ impl ModInstaller {
                         let base = unity_skins_target
                             .as_deref()
                             .filter(|s| !s.is_empty())
-                            .unwrap_or(cat.target_dir.trim_matches('/'));
-                        if base.is_empty() {
-                            deploy_rel.clone()
-                        } else {
-                            format!("{base}/{deploy_rel}")
-                        }
+                            .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
+                        Self::normalize_unity_customizer_skin_target(
+                            base,
+                            &skin_pack_name,
+                            &deploy_rel,
+                            &name,
+                        )
                     } else if is_unity {
                         if Self::is_unity_package_metadata_file(&name) {
                             continue;
@@ -1329,8 +1421,30 @@ impl ModInstaller {
             .map(|(r, d)| (r.clone(), d.clone()))
             .collect();
         let had_owned = !owned.is_empty();
+        let mut preserved_modified = Vec::new();
         for (relative, d) in owned {
-            Self::removal_with_cache(profile, &relative, &d, &mut changes, cache)?;
+            if Self::protected(profile, &relative) {
+                deployments.remove(&relative);
+                continue;
+            }
+            let (target, _) =
+                checked_join_case_insensitive(&profile.get_active_game_dir(), &relative)?;
+            if !target.exists() {
+                deployments.remove(&relative);
+                continue;
+            }
+            if target.is_file() && Self::hash_with_cache(&target, cache)? == d.hash {
+                changes.insert(
+                    relative.clone(),
+                    d.original.as_ref().map(|p| ChangeEntry {
+                        source: PathBuf::from(p),
+                        executable: false,
+                    }),
+                );
+            } else {
+                // Keep externally edited user files on disk while releasing ownership to avoid deadlocks.
+                preserved_modified.push(relative.clone());
+            }
             deployments.remove(&relative);
         }
         // Legacy/adopted entries require an exact source hash before removing a file.
@@ -1378,9 +1492,19 @@ impl ModInstaller {
             }
         }
         Self::apply(profile, &changes, &deployments)?;
+        let message = if preserved_modified.is_empty() {
+            format!("Mod '{mod_name}' desactivado ({} archivos).", changes.len())
+        } else {
+            format!(
+                "Mod '{mod_name}' desactivado ({} archivos retirados; se conservaron {} modificados externamente: {}).",
+                changes.len(),
+                preserved_modified.len(),
+                preserved_modified.join(", ")
+            )
+        };
         Ok(InstallResult {
             success: true,
-            message: format!("Mod '{mod_name}' desactivado ({} archivos).", changes.len()),
+            message,
             files_affected: changes.len(),
             is_vortex_link_overwritten: false,
         })
@@ -1644,7 +1768,9 @@ mod tests {
         let atlas_dir = mod_dir.join("nx_3102/CuteHornet");
         fs::create_dir_all(&atlas_dir).unwrap();
         let atlas_png = atlas_dir.join("atlas0.png");
-        fs::write(mod_dir.join("nx_3102/active.txt"), b"1").unwrap();
+        let t2d_png = mod_dir.join("nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png");
+        fs::write(mod_dir.join("nx_3102/active.txt"), b"").unwrap();
+        fs::write(&t2d_png, b"fake-t2d-png").unwrap();
         fs::write(&atlas_png, b"fake-atlas-png").unwrap();
         fs::write(mod_dir.join("preview.png"), b"nexus-cover").unwrap();
 
@@ -1654,6 +1780,7 @@ mod tests {
             category: "Mods".into(),
             files: vec![
                 "nx_3102/active.txt".into(),
+                "nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png".into(),
                 "nx_3102/CuteHornet/atlas0.png".into(),
             ],
             path: mod_dir.to_string_lossy().into_owned(),
@@ -1668,6 +1795,7 @@ mod tests {
                 category: "Mods".into(),
                 files: vec![
                     "nx_3102/active.txt".into(),
+                    "nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png".into(),
                     "nx_3102/CuteHornet/atlas0.png".into(),
                 ],
                 is_active: true,
@@ -1679,10 +1807,14 @@ mod tests {
         });
 
         let res = ModInstaller::activate_mod(&profile, &catalog, "Mods", "Cute Hornet").unwrap();
-        assert_eq!(res.files_affected, 2);
+        assert_eq!(res.files_affected, 3);
         assert!(game_dir
             .path()
-            .join("Hollow Knight Silksong_Data/Mods/Customizer/active.txt")
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/active.txt")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/Texture2D/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png")
             .is_file());
         assert!(game_dir
             .path()
@@ -2058,5 +2190,117 @@ mod tests {
             .path()
             .join("SB/Binaries/Win64/UE4SS.dll")
             .is_file());
+    }
+
+    #[test]
+    fn externally_modified_file_stays_reconciled_active_and_deactivates_without_deadlock() {
+        use crate::engine::hash_cache::HashCache;
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("silksong")
+            .to_string_lossy()
+            .into_owned();
+
+        let linux_dir = profile.get_library_dir().join("BepInEx").join("BepInEx Linux");
+        fs::create_dir_all(&linux_dir).unwrap();
+        fs::write(linux_dir.join(".doorstop_version"), b"2.4").unwrap();
+        fs::write(linux_dir.join("libdoorstop.so"), b"elf").unwrap();
+        fs::write(linux_dir.join("run_bepinex.sh"), b"#!/bin/sh\norig\n").unwrap();
+
+        let win_dir = profile.get_library_dir().join("BepInEx").join("BepInEx Windows");
+        fs::create_dir_all(&win_dir).unwrap();
+        fs::write(win_dir.join(".doorstop_version"), b"2.4").unwrap();
+        fs::write(win_dir.join("winhttp.dll"), b"mz").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: "BepInEx Linux".into(),
+            category: "BepInEx".into(),
+            files: vec![
+                ".doorstop_version".into(),
+                "libdoorstop.so".into(),
+                "run_bepinex.sh".into(),
+            ],
+            path: linux_dir.to_string_lossy().into_owned(),
+            is_active: false,
+            ..Default::default()
+        });
+        catalog.add_or_update(ModItem {
+            name: "BepInEx Windows".into(),
+            category: "BepInEx".into(),
+            files: vec![".doorstop_version".into(), "winhttp.dll".into()],
+            path: win_dir.to_string_lossy().into_owned(),
+            is_active: false,
+            ..Default::default()
+        });
+
+        ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "BepInEx",
+            "BepInEx Linux",
+            None,
+            true,
+        )
+        .unwrap();
+
+        // Simulate external edit of run_bepinex.sh by user
+        let run_sh = game_dir.path().join("run_bepinex.sh");
+        fs::write(&run_sh, b"#!/bin/sh\ncustom-user-edit\n").unwrap();
+
+        let cache = HashCache::new(data_dir.path().join("hashes.json"));
+        ModInstaller::reconcile_deployments(&profile, &mut catalog, &cache);
+        assert!(
+            catalog
+                .categories
+                .get("BepInEx")
+                .unwrap()
+                .get("BepInEx Linux")
+                .unwrap()
+                .is_active,
+            "mod with remaining deployed files must stay reconciled active even after an external edit"
+        );
+
+        let deact = ModInstaller::deactivate_mod_with_cache(
+            &profile,
+            &catalog,
+            "BepInEx",
+            "BepInEx Linux",
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(deact.success);
+        assert!(deact.message.contains("run_bepinex.sh"));
+        assert!(!game_dir.path().join(".doorstop_version").exists());
+        assert!(!game_dir.path().join("libdoorstop.so").exists());
+        assert_eq!(
+            fs::read(&run_sh).unwrap(),
+            b"#!/bin/sh\ncustom-user-edit\n",
+            "externally edited file must be preserved on disk"
+        );
+
+        // Now activating BepInEx Windows must succeed without deadlock
+        let act_win = ModInstaller::activate_mod_with_cache(
+            &profile,
+            &catalog,
+            "BepInEx",
+            "BepInEx Windows",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(act_win.files_affected, 2);
+        assert!(game_dir.path().join(".doorstop_version").is_file());
+        assert!(game_dir.path().join("winhttp.dll").is_file());
     }
 }

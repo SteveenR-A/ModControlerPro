@@ -109,7 +109,10 @@ fn test_detect_silksong_dll_mod() {
 
     let proposal = ModDetector::analyze_entries(&entries, silksong, "CustomKnight-1.2.zip");
     assert_eq!(proposal.primary_category, "Mods");
-    assert_eq!(proposal.file_mappings[0].target_relative_path, "Mods/CustomKnight.dll");
+    assert_eq!(
+        proposal.file_mappings[0].target_relative_path,
+        "BepInEx/plugins/CustomKnight-1.2/CustomKnight.dll"
+    );
 }
 
 #[test]

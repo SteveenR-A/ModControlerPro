@@ -13,6 +13,7 @@ use crate::engine::catalog::{GameCatalog, ModComponent, ModItem};
 use crate::engine::detector::{ModDetector, ModProposal};
 use crate::engine::diagnostics::DiagnosticReport;
 use crate::engine::extractor::Extractor;
+use crate::engine::game_defs::RecipeSourceDocument;
 use crate::engine::game_state::{GameStateManager, GameStateResponse};
 use crate::engine::hash_cache::HashCache;
 use crate::engine::installer::{ActivationPreview, InstallResult, ModInstaller};
@@ -20,9 +21,10 @@ use crate::engine::library_import::LibraryImportReport;
 use crate::engine::migration::{MigrationReport, PythonMigration};
 use crate::engine::mod_sets::ModSet;
 use crate::engine::nexus::{
-    extract_nexus_mod_id_from_filename, register_nxm_protocol, NexusAccountInfo, NexusAuthStore,
-    NexusBrowsePage, NexusBrowseQuery, NexusClient, NexusEnrichReport, NexusModDetail,
-    NexusModFile, NexusSort,
+    extract_nexus_mod_id_from_filename, register_nxm_protocol, NexusAccountInfo, NexusAdultFilter,
+    NexusAuthStore, NexusBrowseFilters, NexusBrowsePage, NexusBrowseQuery, NexusClient,
+    NexusEnrichReport, NexusGameFacets, NexusModDetail, NexusModFile, NexusSort,
+    NexusSortDirection,
 };
 use crate::engine::profiles::{load_profiles, save_profiles, GameCategory, GameEngineKind, GameProfile};
 use crate::engine::repair::{GameRepairSummary, ModRepairEngine, ModRepairResult};
@@ -706,8 +708,9 @@ impl AppCore {
 
             fs::create_dir_all(&dest_mod_dir)?;
 
-            let preserve_subfolders =
-                !proposal.components.is_empty() || !proposal.variants.is_empty();
+            let preserve_subfolders = !proposal.components.is_empty()
+                || !proposal.variants.is_empty()
+                || profile.engine == GameEngineKind::Unity;
             let extracted_files = if preserve_subfolders {
                 Extractor::extract_archive_preserving_subfolders(
                     &archive_path,
@@ -3098,6 +3101,72 @@ impl AppCore {
         Ok((count, diagnostics))
     }
 
+    pub fn get_recipe_source_sync(&self, game_id: &str) -> Result<RecipeSourceDocument, AppError> {
+        let profile = self
+            .get_profile(game_id)
+            .ok_or_else(|| AppError::NotFound(format!("Juego no encontrado: {game_id}")))?;
+        crate::engine::game_defs::load_recipe_source(&self.base_dir, &profile)
+            .map_err(AppError::Custom)
+    }
+
+    pub fn save_recipe_source_sync(
+        &self,
+        game_id: &str,
+        content: &str,
+        is_json: bool,
+    ) -> Result<(String, usize, Vec<String>), AppError> {
+        let parsed_id =
+            crate::engine::game_defs::validate_recipe_content(content, is_json, &self.base_dir)
+                .map_err(AppError::Custom)?;
+        if parsed_id != game_id {
+            return Err(AppError::Custom(format!(
+                "El campo id ('{parsed_id}') debe coincidir con el juego activo ('{game_id}')."
+            )));
+        }
+
+        let dir = crate::engine::game_defs::recipes_dir(&self.base_dir);
+        fs::create_dir_all(&dir)?;
+        let (ext, other_ext) = if is_json {
+            ("json", "toml")
+        } else {
+            ("toml", "json")
+        };
+        let target = dir.join(format!("{game_id}.{ext}"));
+        let opposite = dir.join(format!("{game_id}.{other_ext}"));
+        crate::engine::storage::atomic_write(&target, content.as_bytes())?;
+        if opposite.is_file() {
+            let _ = fs::remove_file(&opposite);
+        }
+
+        let (count, diagnostics) = self.reload_recipes_sync()?;
+        Ok((target.to_string_lossy().to_string(), count, diagnostics))
+    }
+
+    pub fn reset_recipe_override_sync(
+        &self,
+        game_id: &str,
+    ) -> Result<(usize, Vec<String>), AppError> {
+        if crate::engine::game_defs::embedded_game_def_source(game_id).is_none() {
+            return Err(AppError::Custom(format!(
+                "El juego '{game_id}' no tiene receta integrada para restaurar."
+            )));
+        }
+        let rel = crate::engine::storage::relative_path(game_id)?;
+        if rel.components().count() != 1 {
+            return Err(AppError::Custom(format!(
+                "ID de receta inválido '{game_id}'."
+            )));
+        }
+        let dir = crate::engine::game_defs::recipes_dir(&self.base_dir);
+        for ext in ["toml", "json"] {
+            let candidate = dir.join(format!("{game_id}.{ext}"));
+            if candidate.is_file() {
+                fs::remove_file(&candidate)?;
+            }
+        }
+        self.reload_recipes_sync()
+    }
+
     pub fn find_missing_dependencies_sync(
         &self,
         game_id: &str,
@@ -3865,19 +3934,11 @@ impl AppCore {
         Ok(account)
     }
 
-    pub async fn nexus_browse_mods(
-        &self,
-        game_id: &str,
-        search: Option<String>,
-        sort: NexusSort,
-        include_adult: bool,
-        offset: u32,
-        count: u32,
-    ) -> Result<NexusBrowsePage, AppError> {
+    fn resolve_nexus_domain_for_game(&self, game_id: &str) -> Result<String, AppError> {
         let profile = self
             .get_profile(game_id)
             .ok_or_else(|| AppError::NotFound(format!("Juego '{}' no encontrado", game_id)))?;
-        let domain = profile
+        profile
             .nexus_domain
             .clone()
             .or_else(|| crate::engine::vortex::nexus_game_slug(&profile.id).map(ToString::to_string))
@@ -3886,18 +3947,40 @@ impl AppCore {
                     "'{}' no tiene dominio de Nexus Mods configurado.",
                     profile.name
                 ))
-            })?;
+            })
+    }
+
+    pub async fn nexus_browse_mods(
+        &self,
+        game_id: &str,
+        search: Option<String>,
+        sort: NexusSort,
+        sort_direction: NexusSortDirection,
+        filters: NexusBrowseFilters,
+        offset: u32,
+        count: u32,
+    ) -> Result<NexusBrowsePage, AppError> {
+        let domain = self.resolve_nexus_domain_for_game(game_id)?;
         let api_key = self.nexus_auth().load_api_key();
         let query = NexusBrowseQuery {
             game_domain: domain,
             search,
             sort,
-            include_adult,
+            sort_direction,
+            filters,
             offset,
             count,
         };
         self.nexus_client
             .browse_mods(&query, api_key.as_deref())
+            .await
+    }
+
+    pub async fn nexus_get_game_facets(&self, game_id: &str) -> Result<NexusGameFacets, AppError> {
+        let domain = self.resolve_nexus_domain_for_game(game_id)?;
+        let api_key = self.nexus_auth().load_api_key();
+        self.nexus_client
+            .fetch_game_facets(&domain, api_key.as_deref())
             .await
     }
 
@@ -4030,9 +4113,11 @@ impl AppCore {
             format!("Archivo #{}", file.file_id)
         };
         let subdir_name = format!("nx_{}", file.file_id);
-        let preserve_subfolders = !proposal.components.is_empty() || !proposal.variants.is_empty();
 
         self.run_game_blocking(game_id, |core, profile| {
+            let preserve_subfolders = !proposal.components.is_empty()
+                || !proposal.variants.is_empty()
+                || profile.engine == GameEngineKind::Unity;
             let cat_path = core.get_catalog_path(profile);
             let mut catalog = GameCatalog::load_or_create(&cat_path)?;
             let library_dir = profile.get_library_dir();
@@ -5030,7 +5115,11 @@ impl AppCore {
                             game_domain: domain.clone(),
                             search: Some(clean_q.clone()),
                             sort: NexusSort::Endorsements,
-                            include_adult: true,
+                            sort_direction: NexusSortDirection::Desc,
+                            filters: NexusBrowseFilters {
+                                adult: NexusAdultFilter::IncludeAll,
+                                ..Default::default()
+                            },
                             offset: 0,
                             count: 3,
                         },
@@ -5901,5 +5990,58 @@ mod tests {
             )
             .unwrap();
         assert!(!cover_applied_custom);
+    }
+
+    #[test]
+    fn recipe_source_load_save_validation_and_reset_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("SilksongTest");
+        fs::create_dir_all(&game_dir).unwrap();
+
+        let core = AppCore::new(dir.path().to_path_buf());
+        core.save_game_path_sync("silksong", game_dir.to_string_lossy().into_owned())
+            .unwrap();
+
+        let doc = core.get_recipe_source_sync("silksong").unwrap();
+        assert_eq!(doc.source_kind, "embedded");
+        assert!(doc.has_embedded_default);
+        assert!(!doc.is_json);
+
+        // Invalid TOML must fail cleanly
+        assert!(core
+            .save_recipe_source_sync("silksong", "id = [broken", false)
+            .is_err());
+
+        // Mismatched id must fail cleanly
+        let wrong_id = doc.content.replacen("id = \"silksong\"", "id = \"other_game\"", 1);
+        assert!(core
+            .save_recipe_source_sync("silksong", &wrong_id, false)
+            .is_err());
+
+        // Valid save writes override to recipes/silksong.toml and reloads active profile
+        let customized = doc.content.replacen(
+            "name = \"Hollow Knight: Silksong\"",
+            "name = \"Silksong Editado\"",
+            1,
+        );
+        let (saved_path, count, diags) = core
+            .save_recipe_source_sync("silksong", &customized, false)
+            .unwrap();
+        assert!(saved_path.ends_with("silksong.toml"));
+        assert!(count >= 1);
+        assert!(diags.is_empty());
+
+        let reloaded_doc = core.get_recipe_source_sync("silksong").unwrap();
+        assert_eq!(reloaded_doc.source_kind, "user");
+        assert!(reloaded_doc.content.contains("Silksong Editado"));
+
+        // Reset restores embedded default
+        let (_count2, diags2) = core.reset_recipe_override_sync("silksong").unwrap();
+        assert!(diags2.is_empty());
+        let reset_doc = core.get_recipe_source_sync("silksong").unwrap();
+        assert_eq!(reset_doc.source_kind, "embedded");
+        assert!(reset_doc
+            .content
+            .contains("name = \"Hollow Knight: Silksong\""));
     }
 }

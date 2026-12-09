@@ -799,7 +799,41 @@ fn stellar_blade_and_nexus_explorer_render_cleanly(cx: &mut TestAppContext) {
             "cached archive should allow local 1-click install even on Free tier"
         );
 
+        assert!(
+            window.try_find("nexus-filters-toggle-btn").is_some(),
+            "missing nexus-filters-toggle-btn"
+        );
         app.update(cx, |state, cx| {
+            use mcp_core::engine::nexus::{NexusFacetItem, NexusGameFacets};
+            state.nexus_facets = Some(NexusGameFacets {
+                categories: vec![NexusFacetItem {
+                    name: "User Interface".to_string(),
+                    count: 12,
+                }],
+                tags: vec![NexusFacetItem {
+                    name: "Textures".to_string(),
+                    count: 25,
+                }],
+                languages: vec![NexusFacetItem {
+                    name: "English".to_string(),
+                    count: 50,
+                }],
+            });
+            state.nexus_filters_open = true;
+            state.nexus_filters.category = Some("User Interface".to_string());
+            state.nexus_filters.include_tags = vec!["Textures".to_string()];
+            state.nexus_filters.min_downloads = Some(1000);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("nx-fp-apply").is_some(), "missing nx-fp-apply");
+        assert!(
+            window.try_find("nx-chips-clear-all").is_some(),
+            "missing nx-chips-clear-all"
+        );
+
+        app.update(cx, |state, cx| {
+            state.nexus_filters_open = false;
             state.nexus_full_view = true;
             cx.notify();
         });

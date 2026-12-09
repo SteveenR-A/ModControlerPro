@@ -414,6 +414,42 @@ fn normalize_dep_token(value: &str) -> String {
         .collect()
 }
 
+fn dep_words(value: &str) -> Vec<String> {
+    value
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+fn tokens_overlap(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b || (a.len() >= 4 && b.contains(a)) || (b.len() >= 4 && a.contains(b))
+}
+
+fn names_match_dependency(a_raw: &str, b_raw: &str) -> bool {
+    let a = normalize_dep_token(a_raw);
+    let b = normalize_dep_token(b_raw);
+    if tokens_overlap(&a, &b) {
+        return true;
+    }
+    let words_a = dep_words(a_raw);
+    let words_b = dep_words(b_raw);
+    if words_a.len() >= 2 && words_b.len() >= 2 {
+        let (shorter, longer) = if words_a.len() <= words_b.len() {
+            (&words_a, &words_b)
+        } else {
+            (&words_b, &words_a)
+        };
+        if shorter.iter().all(|w| longer.contains(w)) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn catalog_has_mod(catalog: &GameCatalog, req_mod_id: Option<u64>, req_name: &str) -> bool {
     let target_norm = normalize_dep_token(req_name);
     for mods in catalog.categories.values() {
@@ -451,19 +487,30 @@ pub fn find_missing_dependencies(
 ) -> Vec<MissingDependency> {
     let mut missing = Vec::new();
     let mut seen_ids: HashSet<u64> = HashSet::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_names: Vec<String> = Vec::new();
     let default_domain = profile.nexus_domain.clone();
 
     let mut push_missing = |dep: MissingDependency| {
+        if let (Some(dep_id), Some(cur_id)) = (dep.nexus_mod_id, nexus_mod_id) {
+            if dep_id == cur_id {
+                return;
+            }
+        }
+        if names_match_dependency(mod_name, &dep.name) {
+            return;
+        }
         if let Some(id) = dep.nexus_mod_id {
             if !seen_ids.insert(id) {
                 return;
             }
         }
-        let norm = normalize_dep_token(&dep.name);
-        if !norm.is_empty() && !seen_names.insert(norm) {
+        if seen_names
+            .iter()
+            .any(|existing| names_match_dependency(existing, &dep.name))
+        {
             return;
         }
+        seen_names.push(dep.name.clone());
         missing.push(dep);
     };
 
@@ -838,5 +885,38 @@ mod tests {
             &nexus_reqs,
         );
         assert!(missing_after.is_empty());
+    }
+
+    #[test]
+    fn find_missing_dependencies_skips_self_and_deduplicates_partial_names() {
+        use super::super::game_defs::load_default_profiles;
+
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(dir.path())
+            .into_iter()
+            .find(|p| p.id == "stellar_blade")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+
+        let catalog = GameCatalog::default();
+        let nexus_reqs = vec![NexusModRequirement {
+            mod_id: Some(18),
+            mod_name: "UE4SS For Stellar Blade".into(),
+            url: None,
+            notes: String::new(),
+            external: false,
+        }];
+
+        let missing = find_missing_dependencies(
+            &profile,
+            &catalog,
+            "CNS - Custom Nanosuit System",
+            Some(1496),
+            &["CustomNanosuitSystem_P.pak".into()],
+            &nexus_reqs,
+        );
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].name, "UE4SS For Stellar Blade");
     }
 }

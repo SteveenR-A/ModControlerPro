@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::profiles::{GameCategory, GameEngineKind, GameProfile};
 use super::recipes::{
-    InstallRule, ModDependencySpec, ModLoaderSpec, ModOverrideRule, RecipeRules,
+    ConflictPolicy, InstallRule, ModDependencySpec, ModLoaderSpec, ModOverrideRule, RecipeRules,
     CURRENT_RECIPE_SCHEMA_VERSION,
 };
 
@@ -185,6 +185,158 @@ impl GameDefManifest {
 
 pub fn recipes_dir(base_data_dir: &Path) -> PathBuf {
     base_data_dir.join("recipes")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecipeSourceDocument {
+    pub game_id: String,
+    pub file_path: String,
+    pub is_json: bool,
+    pub content: String,
+    pub source_kind: String,
+    pub has_embedded_default: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct GameDefExport<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nexus_domain: Option<&'a str>,
+    engine: GameEngineKind,
+    icon: &'a str,
+    banner_color: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steam_app_id: Option<u32>,
+    process_names: &'a [String],
+    supports_reshade: bool,
+    supports_vortex_bridge: bool,
+    safe_reset_targets: &'a [String],
+    categories: &'a [GameCategory],
+    recipe: RecipeRules,
+}
+
+pub fn embedded_game_def_source(game_id: &str) -> Option<&'static str> {
+    EMBEDDED_GAME_DEFS
+        .iter()
+        .find(|(id, _)| *id == game_id)
+        .map(|(_, content)| *content)
+}
+
+pub fn generate_starter_recipe_toml(profile: &GameProfile) -> String {
+    let first_cat = profile.categories.first();
+    let base_dir = first_cat
+        .map(|c| c.target_dir.trim_matches('/'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mods");
+    let cat_id = first_cat
+        .map(|c| c.id.clone())
+        .unwrap_or_else(|| "Mods".to_string());
+
+    let recipe = profile.recipe.clone().unwrap_or_else(|| RecipeRules {
+        schema_version: CURRENT_RECIPE_SCHEMA_VERSION,
+        mod_loader: None,
+        ignore_files: vec![
+            "README.md".into(),
+            "README.txt".into(),
+            "CHANGELOG.txt".into(),
+            "LICENSE.txt".into(),
+        ],
+        install_rules: vec![InstallRule {
+            pattern: "**/*".into(),
+            dest: format!("{base_dir}/{{relpath}}"),
+            category: Some(cat_id),
+            strip_prefixes: Vec::new(),
+            when_archive_has: Vec::new(),
+            when_archive_lacks: Vec::new(),
+            backup_existing: false,
+            conflict_policy: ConflictPolicy::Block,
+            executable: false,
+        }],
+        mod_overrides: Vec::new(),
+        dependencies: Vec::new(),
+    });
+
+    let export = GameDefExport {
+        id: &profile.id,
+        name: &profile.name,
+        nexus_domain: profile.nexus_domain.as_deref(),
+        engine: profile.engine,
+        icon: &profile.icon,
+        banner_color: &profile.banner_color,
+        steam_app_id: profile.steam_app_id,
+        process_names: &profile.process_names,
+        supports_reshade: profile.supports_reshade,
+        supports_vortex_bridge: profile.supports_vortex_bridge,
+        safe_reset_targets: &profile.safe_reset_targets,
+        categories: &profile.categories,
+        recipe,
+    };
+
+    toml::to_string_pretty(&export).unwrap_or_else(|_| {
+        format!(
+            "id = {:?}\nname = {:?}\n\n[recipe]\nschema_version = {}\n",
+            profile.id, profile.name, CURRENT_RECIPE_SCHEMA_VERSION
+        )
+    })
+}
+
+pub fn load_recipe_source(
+    base_data_dir: &Path,
+    profile: &GameProfile,
+) -> Result<RecipeSourceDocument, String> {
+    let rel = super::storage::relative_path(&profile.id)
+        .map_err(|e| format!("ID de receta inválido '{}': {e}", profile.id))?;
+    if rel.components().count() != 1 {
+        return Err(format!("ID de receta inválido '{}'", profile.id));
+    }
+
+    let rec_dir = recipes_dir(base_data_dir);
+    let defs_dir = base_data_dir.join("game_defs");
+    let candidates = [
+        (rec_dir.join(format!("{}.toml", profile.id)), false),
+        (rec_dir.join(format!("{}.json", profile.id)), true),
+        (defs_dir.join(format!("{}.toml", profile.id)), false),
+        (defs_dir.join(format!("{}.json", profile.id)), true),
+    ];
+
+    let has_embedded_default = embedded_game_def_source(&profile.id).is_some();
+
+    for (path, is_json) in candidates {
+        if path.is_file() {
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("No se pudo leer {}: {e}", path.display()))?;
+            return Ok(RecipeSourceDocument {
+                game_id: profile.id.clone(),
+                file_path: path.to_string_lossy().to_string(),
+                is_json,
+                content,
+                source_kind: "user".to_string(),
+                has_embedded_default,
+            });
+        }
+    }
+
+    let default_target = rec_dir.join(format!("{}.toml", profile.id));
+    if let Some(src) = embedded_game_def_source(&profile.id) {
+        return Ok(RecipeSourceDocument {
+            game_id: profile.id.clone(),
+            file_path: default_target.to_string_lossy().to_string(),
+            is_json: false,
+            content: src.to_string(),
+            source_kind: "embedded".to_string(),
+            has_embedded_default: true,
+        });
+    }
+
+    Ok(RecipeSourceDocument {
+        game_id: profile.id.clone(),
+        file_path: default_target.to_string_lossy().to_string(),
+        is_json: false,
+        content: generate_starter_recipe_toml(profile),
+        source_kind: "generated".to_string(),
+        has_embedded_default: false,
+    })
 }
 
 pub fn validate_recipe_content(
@@ -512,5 +664,62 @@ name = "Future Game"
         let diags = list_recipe_diagnostics(dir.path());
         assert_eq!(diags.len(), 1);
         assert!(diags[0].contains("schema_version=99"));
+    }
+
+    #[test]
+    fn load_recipe_source_resolves_embedded_user_and_generated_starter() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = load_default_profiles(dir.path());
+        let silksong = profiles.iter().find(|p| p.id == "silksong").unwrap();
+
+        let embedded = load_recipe_source(dir.path(), silksong).unwrap();
+        assert_eq!(embedded.source_kind, "embedded");
+        assert!(embedded.has_embedded_default);
+        assert!(!embedded.is_json);
+        assert!(embedded.content.contains("id = \"silksong\""));
+
+        let rec_dir = recipes_dir(dir.path());
+        fs::create_dir_all(&rec_dir).unwrap();
+        fs::write(rec_dir.join("silksong.json"), r#"{"id":"silksong","name":"Custom"}"#).unwrap();
+        let user_doc = load_recipe_source(dir.path(), silksong).unwrap();
+        assert_eq!(user_doc.source_kind, "user");
+        assert!(user_doc.is_json);
+        assert!(user_doc.has_embedded_default);
+
+        let custom_profile = GameProfile {
+            id: "custom_game_123".into(),
+            name: "Juego \"Especial\" \\ Test".into(),
+            nexus_domain: None,
+            engine: GameEngineKind::Generic,
+            icon: "Gamepad2".into(),
+            banner_color: "#3498db".into(),
+            banner_image: None,
+            steam_app_id: Some(99999),
+            process_names: vec!["Game.exe".into()],
+            game_path: "C:\\Games\\Test".into(),
+            direct_executable: None,
+            vortex_downloads: None,
+            library_path: dir.path().join("library/custom_game_123").to_string_lossy().into(),
+            categories: vec![GameCategory {
+                id: "Mods".into(),
+                label: "Mods".into(),
+                target_dir: "mods".into(),
+                file_patterns: vec!["*.*".into()],
+                primary_file: String::new(),
+                slot_based: false,
+            }],
+            safe_reset_targets: vec!["mods/*".into()],
+            supports_reshade: false,
+            supports_vortex_bridge: false,
+            is_installed: true,
+            recipe: None,
+        };
+        let generated = load_recipe_source(dir.path(), &custom_profile).unwrap();
+        assert_eq!(generated.source_kind, "generated");
+        assert!(!generated.has_embedded_default);
+        assert_eq!(
+            validate_recipe_content(&generated.content, false, dir.path()).unwrap(),
+            "custom_game_123"
+        );
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,7 +16,10 @@ use mcp_core::engine::catalog::{GameCatalog, ModItem};
 use mcp_core::engine::diagnostics::DiagnosticReport;
 use mcp_core::engine::game_state::GameStateResponse;
 use mcp_core::engine::mod_sets::{ModReference, ModSet};
-use mcp_core::engine::nexus::{NexusAccountInfo, NexusModDetail, NexusModSummary, NexusSort};
+use mcp_core::engine::nexus::{
+    NexusAccountInfo, NexusBrowseFilters, NexusGameFacets, NexusModDetail, NexusModSummary,
+    NexusSort, NexusSortDirection,
+};
 use mcp_core::engine::profiles::GameProfile;
 use mcp_core::engine::repair::GameRepairSummary;
 use mcp_core::engine::steam_detector::ProtonPrefixInfo;
@@ -121,6 +124,7 @@ pub enum NexusDetailTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Recipes,
     Nexus,
     Themes,
     Diagnostics,
@@ -189,13 +193,36 @@ pub struct ModControlerApp {
     pub custom_mod_folder_input: Entity<InputState>,
     pub steam_search_input: Entity<InputState>,
     pub nexus_search_input: Entity<InputState>,
+    pub nexus_filter_author_input: Entity<InputState>,
+    pub nexus_filter_uploader_input: Entity<InputState>,
+    pub nexus_filter_description_input: Entity<InputState>,
+    pub nexus_filter_mod_id_input: Entity<InputState>,
+    pub nexus_filter_min_downloads_input: Entity<InputState>,
+    pub nexus_filter_max_downloads_input: Entity<InputState>,
+    pub nexus_filter_min_endorsements_input: Entity<InputState>,
+    pub nexus_filter_max_endorsements_input: Entity<InputState>,
+    pub nexus_filter_min_size_mb_input: Entity<InputState>,
+    pub nexus_filter_max_size_mb_input: Entity<InputState>,
     pub nexus_domain_input: Entity<InputState>,
     pub nexus_api_key_input: Entity<InputState>,
+    pub recipe_editor: Entity<EditorState>,
+    pub recipe_editor_game_id: Option<String>,
+    pub recipe_editor_path: Option<String>,
+    pub recipe_editor_is_json: bool,
+    pub recipe_editor_source_kind: String,
+    pub recipe_editor_has_embedded: bool,
+    pub recipe_editor_error: Option<String>,
+    pub recipe_editor_saving: bool,
 
     pub nexus_account: Option<NexusAccountInfo>,
     pub nexus_domain_resolving: bool,
     pub nexus_sort: NexusSort,
-    pub nexus_include_adult: bool,
+    pub nexus_sort_direction: NexusSortDirection,
+    pub nexus_filters: NexusBrowseFilters,
+    pub nexus_filters_open: bool,
+    pub nexus_facets: Option<NexusGameFacets>,
+    pub nexus_facets_domain: Option<String>,
+    pub nexus_facets_loading: bool,
     pub nexus_results: Vec<NexusModSummary>,
     pub nexus_total_count: u64,
     pub nexus_offset: u32,
@@ -302,8 +329,19 @@ impl ModControlerApp {
         let custom_mod_folder_input = cx.new(|cx| InputState::new(window, cx).placeholder("Carpeta destino de mods (ej. mods)"));
         let steam_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar juegos de Steam por nombre o ruta..."));
         let nexus_search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar en Nexus Mods por nombre..."));
+        let nexus_filter_author_input = cx.new(|cx| InputState::new(window, cx).placeholder("Autor..."));
+        let nexus_filter_uploader_input = cx.new(|cx| InputState::new(window, cx).placeholder("Uploader..."));
+        let nexus_filter_description_input = cx.new(|cx| InputState::new(window, cx).placeholder("Texto en descripción..."));
+        let nexus_filter_mod_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mod ID..."));
+        let nexus_filter_min_downloads_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mín. descargas"));
+        let nexus_filter_max_downloads_input = cx.new(|cx| InputState::new(window, cx).placeholder("Máx. descargas"));
+        let nexus_filter_min_endorsements_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mín. endorsements"));
+        let nexus_filter_max_endorsements_input = cx.new(|cx| InputState::new(window, cx).placeholder("Máx. endorsements"));
+        let nexus_filter_min_size_mb_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mín. MB"));
+        let nexus_filter_max_size_mb_input = cx.new(|cx| InputState::new(window, cx).placeholder("Máx. MB"));
         let nexus_domain_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ej: darksouls2 o URL de nexusmods.com"));
         let nexus_api_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("Pega aquí tu Personal API Key (sección inferior en Nexus → API Keys)...").masked(true));
+        let recipe_editor = cx.new(|cx| EditorState::new(window, cx).language("toml"));
         let nexus_account = core.nexus_get_account_sync();
 
         let mut subscriptions = Vec::new();
@@ -381,12 +419,35 @@ impl ModControlerApp {
             custom_mod_folder_input,
             steam_search_input,
             nexus_search_input,
+            nexus_filter_author_input,
+            nexus_filter_uploader_input,
+            nexus_filter_description_input,
+            nexus_filter_mod_id_input,
+            nexus_filter_min_downloads_input,
+            nexus_filter_max_downloads_input,
+            nexus_filter_min_endorsements_input,
+            nexus_filter_max_endorsements_input,
+            nexus_filter_min_size_mb_input,
+            nexus_filter_max_size_mb_input,
             nexus_domain_input,
             nexus_api_key_input,
+            recipe_editor,
+            recipe_editor_game_id: None,
+            recipe_editor_path: None,
+            recipe_editor_is_json: false,
+            recipe_editor_source_kind: String::new(),
+            recipe_editor_has_embedded: false,
+            recipe_editor_error: None,
+            recipe_editor_saving: false,
             nexus_account,
             nexus_domain_resolving: false,
             nexus_sort: NexusSort::Endorsements,
-            nexus_include_adult: false,
+            nexus_sort_direction: NexusSortDirection::Desc,
+            nexus_filters: NexusBrowseFilters::default(),
+            nexus_filters_open: false,
+            nexus_facets: None,
+            nexus_facets_domain: None,
+            nexus_facets_loading: false,
             nexus_results: Vec::new(),
             nexus_total_count: 0,
             nexus_offset: 0,
@@ -1470,6 +1531,11 @@ impl ModControlerApp {
                 s.set_value("", window, cx);
             }
         });
+        self.clear_nexus_filter_inputs(window, cx);
+        self.nexus_filters.clear();
+        self.nexus_facets = None;
+        self.nexus_facets_domain = None;
+        self.nexus_facets_loading = false;
         self.selected_untracked_ids.clear();
         self.reset_pinned_library_view();
         self.reset_library_scroll();
@@ -1477,6 +1543,8 @@ impl ModControlerApp {
         self.refresh_active_game(window, cx);
         if self.current_tab == NavTab::Nexus {
             self.nexus_browse_game(true, window, cx);
+        } else if self.current_tab == NavTab::Settings {
+            self.refresh_settings_subtab_data(window, cx);
         }
     }
 
@@ -3256,6 +3324,16 @@ impl ModControlerApp {
             || self.custom_mod_folder_input.focus_handle(cx).is_focused(window)
             || self.steam_search_input.focus_handle(cx).is_focused(window)
             || self.nexus_search_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_author_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_uploader_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_description_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_mod_id_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_downloads_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_downloads_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_endorsements_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_endorsements_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_size_mb_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_size_mb_input.focus_handle(cx).is_focused(window)
             || self.nexus_api_key_input.focus_handle(cx).is_focused(window)
     }
 
@@ -3334,6 +3412,12 @@ impl ModControlerApp {
         let key = ev.keystroke.key.as_str();
         let ctrl_or_cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         let text_focused = self.any_text_input_focused(window, cx);
+
+        if ctrl_or_cmd && key.eq_ignore_ascii_case("q") {
+            cx.stop_propagation();
+            cx.quit();
+            return;
+        }
 
         if ctrl_or_cmd && key.eq_ignore_ascii_case("k") {
             if self.command_palette_open {
@@ -3644,6 +3728,11 @@ impl Render for ModControlerApp {
                 if this.command_palette_open {
                     let key = ev.keystroke.key.as_str();
                     let ctrl_or_cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                    if ctrl_or_cmd && key.eq_ignore_ascii_case("q") {
+                        cx.stop_propagation();
+                        cx.quit();
+                        return;
+                    }
                     if ctrl_or_cmd && key.eq_ignore_ascii_case("k") {
                         this.close_command_palette(cx);
                         cx.stop_propagation();
@@ -3670,7 +3759,7 @@ impl Render for ModControlerApp {
                     }
                 } else if ev.keystroke.key.as_str() == "enter"
                     && this.current_tab == NavTab::Nexus
-                    && this.nexus_search_input.focus_handle(cx).is_focused(window)
+                    && this.any_nexus_filter_input_focused(window, cx)
                 {
                     this.nexus_browse_game(true, window, cx);
                     cx.stop_propagation();

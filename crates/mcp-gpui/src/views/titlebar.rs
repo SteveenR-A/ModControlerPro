@@ -391,13 +391,22 @@ impl ModControlerApp {
                                     );
 
                                     let e = app_entity.clone();
-                                    menu.item(
+                                    menu = menu.item(
                                         PopupMenuItem::new("Abrir carpeta de datos")
                                             .icon(Icon::new(IconName::ExternalLink))
                                             .on_click(move |_, window, cx| {
                                                 e.update(cx, |app, cx| {
                                                     app.open_data_folder(window, cx);
                                                 });
+                                            }),
+                                    );
+
+                                    menu = menu.separator();
+                                    menu.item(
+                                        PopupMenuItem::new("Salir (Ctrl+Q)")
+                                            .icon(Icon::new(IconName::LogOut))
+                                            .on_click(move |_, _, cx| {
+                                                cx.quit();
                                             }),
                                     )
                                 }),

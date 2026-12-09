@@ -13,7 +13,8 @@ use gpui_kit::*;
 use mcp_core::engine::catalog::{ModComponent, ModItem};
 use mcp_core::engine::nexus::{
     format_nexus_iso_date, format_nexus_version, format_unix_date, is_nxm_protocol_registered,
-    is_version_newer, NexusModDetail, NexusModFile, NexusModSummary, NexusSort,
+    is_version_newer, NexusAdultFilter, NexusBrowseFilters, NexusModDetail, NexusModFile,
+    NexusModSummary, NexusSort, NexusSortDirection, NexusTimeRange,
 };
 use mcp_core::engine::profiles::GameProfile;
 use mcp_core::engine::vortex::{nexus_mods_url_for_profile, NxmLink};
@@ -113,9 +114,215 @@ fn format_compact_count(count: u64) -> String {
     }
 }
 
+fn parse_optional_u64_input(raw: &str) -> Option<u64> {
+    let digits: String = raw.trim().chars().filter(|c| *c != ',' && *c != '_').collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+fn parse_optional_mb_to_kb(raw: &str) -> Option<u64> {
+    let cleaned = raw.trim().replace(',', ".");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mb = cleaned.parse::<f64>().ok()?;
+    if !mb.is_finite() || mb < 0.0 {
+        return None;
+    }
+    Some((mb * 1024.0).round() as u64)
+}
+
+fn format_kb_as_mb(kb: u64) -> String {
+    let mb = kb as f64 / 1024.0;
+    if (mb.fract()).abs() < 0.05 {
+        format!("{:.0} MB", mb)
+    } else {
+        format!("{:.1} MB", mb)
+    }
+}
+
+fn format_range_chip(label: &str, min_v: Option<String>, max_v: Option<String>) -> Option<String> {
+    match (min_v, max_v) {
+        (Some(a), Some(b)) => Some(format!("{label}: {a}–{b}")),
+        (Some(a), None) => Some(format!("{label} ≥ {a}")),
+        (None, Some(b)) => Some(format!("{label} ≤ {b}")),
+        (None, None) => None,
+    }
+}
+
+fn tri_state_bool_label(prefix: &str, val: Option<bool>) -> String {
+    match val {
+        None => format!("{prefix}: Todos"),
+        Some(true) => format!("{prefix}: Sí"),
+        Some(false) => format!("{prefix}: No"),
+    }
+}
+
+fn build_tri_state_bool_menu(
+    mut menu: gpui_kit::component::menu::PopupMenu,
+    current: Option<bool>,
+    app_entity: Entity<ModControlerApp>,
+    setter: fn(&mut NexusBrowseFilters, Option<bool>),
+) -> gpui_kit::component::menu::PopupMenu {
+    for (opt, label) in [
+        (None, "Todos"),
+        (Some(true), "Sí"),
+        (Some(false), "No"),
+    ] {
+        let e = app_entity.clone();
+        menu = menu.item(
+            PopupMenuItem::new(label)
+                .checked(current == opt)
+                .on_click(move |_, window, cx| {
+                    e.update(cx, |app, cx| {
+                        setter(&mut app.nexus_filters, opt);
+                        app.nexus_browse_game(true, window, cx);
+                    });
+                }),
+        );
+    }
+    menu
+}
+
+fn build_time_range_menu(
+    mut menu: gpui_kit::component::menu::PopupMenu,
+    current: NexusTimeRange,
+    app_entity: Entity<ModControlerApp>,
+    setter: fn(&mut NexusBrowseFilters, NexusTimeRange),
+) -> gpui_kit::component::menu::PopupMenu {
+    for opt in NexusTimeRange::all().iter().copied() {
+        let e = app_entity.clone();
+        menu = menu.item(
+            PopupMenuItem::new(opt.label())
+                .checked(current == opt)
+                .on_click(move |_, window, cx| {
+                    e.update(cx, |app, cx| {
+                        setter(&mut app.nexus_filters, opt);
+                        app.nexus_browse_game(true, window, cx);
+                    });
+                }),
+        );
+    }
+    menu
+}
+
 impl ModControlerApp {
     pub fn reset_nexus_scroll(&mut self) {
         self.nexus_scroll_epoch = self.nexus_scroll_epoch.wrapping_add(1);
+    }
+
+    pub fn any_nexus_filter_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.nexus_search_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_author_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_uploader_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_description_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_mod_id_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_downloads_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_downloads_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_endorsements_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_endorsements_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_min_size_mb_input.focus_handle(cx).is_focused(window)
+            || self.nexus_filter_max_size_mb_input.focus_handle(cx).is_focused(window)
+    }
+
+    pub fn clear_nexus_filter_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.nexus_filter_author_input,
+            &self.nexus_filter_uploader_input,
+            &self.nexus_filter_description_input,
+            &self.nexus_filter_mod_id_input,
+            &self.nexus_filter_min_downloads_input,
+            &self.nexus_filter_max_downloads_input,
+            &self.nexus_filter_min_endorsements_input,
+            &self.nexus_filter_max_endorsements_input,
+            &self.nexus_filter_min_size_mb_input,
+            &self.nexus_filter_max_size_mb_input,
+        ] {
+            let input = input.clone();
+            input.update(cx, |s, cx| {
+                if !s.value().is_empty() {
+                    s.set_value("", window, cx);
+                }
+            });
+        }
+    }
+
+    pub fn sync_nexus_filter_inputs_into_state(&mut self, cx: &App) {
+        let non_empty = |v: &str| {
+            let t = v.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+        self.nexus_filters.author = non_empty(&self.nexus_filter_author_input.read(cx).value());
+        self.nexus_filters.uploader = non_empty(&self.nexus_filter_uploader_input.read(cx).value());
+        self.nexus_filters.description =
+            non_empty(&self.nexus_filter_description_input.read(cx).value());
+        self.nexus_filters.mod_id =
+            parse_optional_u64_input(&self.nexus_filter_mod_id_input.read(cx).value());
+        self.nexus_filters.min_downloads =
+            parse_optional_u64_input(&self.nexus_filter_min_downloads_input.read(cx).value());
+        self.nexus_filters.max_downloads =
+            parse_optional_u64_input(&self.nexus_filter_max_downloads_input.read(cx).value());
+        self.nexus_filters.min_endorsements =
+            parse_optional_u64_input(&self.nexus_filter_min_endorsements_input.read(cx).value());
+        self.nexus_filters.max_endorsements =
+            parse_optional_u64_input(&self.nexus_filter_max_endorsements_input.read(cx).value());
+        self.nexus_filters.min_file_size_kb =
+            parse_optional_mb_to_kb(&self.nexus_filter_min_size_mb_input.read(cx).value());
+        self.nexus_filters.max_file_size_kb =
+            parse_optional_mb_to_kb(&self.nexus_filter_max_size_mb_input.read(cx).value());
+    }
+
+    pub fn nexus_reset_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_nexus_filter_inputs(window, cx);
+        self.nexus_filters.clear();
+        self.nexus_browse_game(true, window, cx);
+    }
+
+    pub fn nexus_load_game_facets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game) = self.active_game().cloned() else {
+            return;
+        };
+        let Some(domain) = game
+            .nexus_domain
+            .clone()
+            .or_else(|| mcp_core::engine::vortex::nexus_game_slug(&game.id).map(ToString::to_string))
+        else {
+            return;
+        };
+        if self.nexus_facets_loading
+            && self.nexus_facets_domain.as_deref() == Some(domain.as_str())
+        {
+            return;
+        }
+        self.nexus_facets_loading = true;
+        self.nexus_facets_domain = Some(domain.clone());
+        let core = self.core.clone();
+        let rt = self.runtime.clone();
+        let game_id = game.id.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move { core.nexus_get_game_facets(&game_id).await })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_game_id.as_deref() != Some(game.id.as_str()) {
+                    return;
+                }
+                app.nexus_facets_loading = false;
+                if let Ok(facets) = res {
+                    app.nexus_facets = Some(facets);
+                    app.nexus_facets_domain = Some(domain);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn open_nexus_explorer_with_query(
@@ -320,9 +527,21 @@ impl ModControlerApp {
         let Some(game) = self.active_game().cloned() else {
             return;
         };
+        let domain_opt = game
+            .nexus_domain
+            .clone()
+            .or_else(|| mcp_core::engine::vortex::nexus_game_slug(&game.id).map(ToString::to_string));
+        if let Some(ref dom) = domain_opt {
+            if self.nexus_facets_domain.as_deref() != Some(dom.as_str())
+                || (self.nexus_facets.is_none() && !self.nexus_facets_loading)
+            {
+                self.nexus_load_game_facets(window, cx);
+            }
+        }
         if reset_page {
             self.nexus_offset = 0;
         }
+        self.sync_nexus_filter_inputs_into_state(cx);
         let search_raw = self.nexus_search_input.read(cx).value().trim().to_string();
         let search = if search_raw.is_empty() {
             None
@@ -330,7 +549,8 @@ impl ModControlerApp {
             Some(search_raw)
         };
         let sort = self.nexus_sort;
-        let include_adult = self.nexus_include_adult;
+        let sort_direction = self.nexus_sort_direction;
+        let filters = self.nexus_filters.clone();
         let offset = self.nexus_offset;
         let count = 24;
         let game_id = game.id.clone();
@@ -351,8 +571,16 @@ impl ModControlerApp {
                 .background_executor()
                 .spawn(async move {
                     rt.block_on(async move {
-                        core.nexus_browse_mods(&game_id, search, sort, include_adult, offset, count)
-                            .await
+                        core.nexus_browse_mods(
+                            &game_id,
+                            search,
+                            sort,
+                            sort_direction,
+                            filters,
+                            offset,
+                            count,
+                        )
+                        .await
                     })
                 })
                 .await;
@@ -587,7 +815,7 @@ impl ModControlerApp {
         nexus_mod_id: Option<u64>,
         file_names: &[String],
         nexus_requirements: &[mcp_core::engine::nexus::NexusModRequirement],
-        open_in_browser: bool,
+        _open_in_browser: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -624,45 +852,10 @@ impl ModControlerApp {
             }
         });
 
-        let mut redirected_count = 0usize;
-        for dep in missing.iter().take(3) {
-            if open_in_browser {
-                if let Some(ref url) = dep.url {
-                    if mcp_core::engine::platform::open_url(url).is_ok() {
-                        redirected_count += 1;
-                    }
-                }
-            } else if !dep.is_nexus {
-                if let Some(ref url) = dep.url {
-                    if mcp_core::engine::platform::open_url(url).is_ok() {
-                        redirected_count += 1;
-                    }
-                }
-            }
-        }
-        if !open_in_browser {
-            if let Some(first_nx) = missing
-                .iter()
-                .find(|d| d.nexus_domain.is_some() && d.nexus_mod_id.is_some())
-            {
-                if let (Some(domain), Some(id)) =
-                    (first_nx.nexus_domain.clone(), first_nx.nexus_mod_id)
-                {
-                    self.nexus_load_mod_detail(domain, id, window, cx);
-                    redirected_count += 1;
-                }
-            }
-        }
-
-        let extra = if redirected_count > 0 {
-            " Se abrieron automáticamente para iniciar su descarga."
-        } else {
-            ""
-        };
         self.push_toast_rich(
             "warning",
             Some(format!("Requisitos faltantes ({})", missing.len())),
-            format!("'{mod_name}' requiere: {names}.{extra}"),
+            format!("'{mod_name}' requiere: {names}."),
             primary_action,
             window,
             cx,
@@ -1094,9 +1287,7 @@ impl ModControlerApp {
     #[inline(never)]
     pub fn render_nexus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let mono_font = theme.mono_font_family.clone();
         let active_game = self.active_game().cloned();
-        let app_entity = cx.entity().clone();
 
         let Some(game) = active_game else {
             return div()
@@ -1120,32 +1311,8 @@ impl ModControlerApp {
                 .into_any_element();
         }
 
-        let mut installed_by_nexus_id: HashMap<u64, mcp_core::engine::catalog::ModItem> =
-            HashMap::new();
-        let mut installed_by_name: HashMap<String, mcp_core::engine::catalog::ModItem> =
-            HashMap::new();
-        for m in self.all_mods() {
-            if let Some(nid) = m.nexus_mod_id {
-                installed_by_nexus_id.entry(nid).or_insert_with(|| m.clone());
-            }
-            installed_by_name
-                .entry(m.name.trim().to_ascii_lowercase())
-                .or_insert(m);
-        }
-
-        let current_sort = self.nexus_sort;
-        let include_adult = self.nexus_include_adult;
-        let account = self.nexus_account.clone();
-        let account_label = match &account {
-            Some(acc) => format!(
-                "@{} · {}",
-                acc.name,
-                if acc.is_premium { "Premium" } else { "Free" }
-            ),
-            None => "Conectar Nexus".to_string(),
-        };
-        let web_fallback_url = nexus_mods_url_for_profile(Some(&game), None);
-
+        let active_filter_count = self.nexus_filters.active_count();
+        let filters_open = self.nexus_filters_open;
         let inspect_open = self.nexus_selected_mod_id.is_some();
         let viewport_w = f32::from(window.viewport_size().width);
         let sidebar_w = if self.sidebar_collapsed {
@@ -1177,147 +1344,13 @@ impl ModControlerApp {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    // Header / Toolbar estilo Zed
-                    .child(
-                        div()
-                            .px_4()
-                            .py_2p5()
-                            .border_b_1()
-                            .border_color(theme.colors.border)
-                            .bg(self.palette.bg_secondary)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_1()
-                                    .min_w(px(220.0))
-                                    .max_w(px(460.0))
-                                    .child(
-                                        div().flex_1().child(
-                                            Input::new(&self.nexus_search_input)
-                                                .prefix(
-                                                    Icon::new(IconName::Search)
-                                                        .size(px(14.0))
-                                                        .text_color(theme.colors.muted_foreground),
-                                                )
-                                                .cleanable(true),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("nexus-search-btn")
-                                            .small()
-                                            .primary()
-                                            .icon(IconName::Search)
-                                            .label("Buscar")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.nexus_browse_game(true, window, cx);
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .child(
-                                        Button::new("nexus-sort-btn")
-                                            .small()
-                                            .outline()
-                                            .icon(IconName::SlidersHorizontal)
-                                            .label(current_sort.label())
-                                            .dropdown_caret(true)
-                                            .dropdown_menu_with_anchor(
-                                                Anchor::TopRight,
-                                                {
-                                                    let sort_entity = app_entity.clone();
-                                                    move |mut menu, _, _| {
-                                                        for sort_opt in [
-                                                            NexusSort::Endorsements,
-                                                            NexusSort::Downloads,
-                                                            NexusSort::Updated,
-                                                            NexusSort::Created,
-                                                        ] {
-                                                            let e = sort_entity.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new(sort_opt.label())
-                                                                .checked(current_sort == sort_opt)
-                                                                .on_click(move |_, window, cx| {
-                                                                    e.update(cx, |app, cx| {
-                                                                        app.nexus_sort = sort_opt;
-                                                                        app.nexus_browse_game(
-                                                                            true, window, cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        );
-                                                    }
-                                                    menu
-                                                    }
-                                                },
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("nexus-adult-toggle")
-                                            .small()
-                                            .when(include_adult, |b| b.primary())
-                                            .when(!include_adult, |b| b.outline())
-                                            .icon(if include_adult {
-                                                IconName::Eye
-                                            } else {
-                                                IconName::EyeOff
-                                            })
-                                            .label("+18")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.nexus_include_adult = !this.nexus_include_adult;
-                                                this.nexus_browse_game(true, window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("nexus-account-pill")
-                                            .small()
-                                            .outline()
-                                            .icon(if account.is_some() {
-                                                IconName::UserCheck
-                                            } else {
-                                                IconName::KeyRound
-                                            })
-                                            .label(account_label)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.settings_subtab = SettingsTab::Nexus;
-                                                this.select_tab(NavTab::Settings, window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("nexus-web-fallback")
-                                            .small()
-                                            .ghost()
-                                            .icon(IconName::ExternalLink)
-                                            .tooltip("Abrir página en navegador externo")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let Err(e) =
-                                                    mcp_core::engine::platform::open_url(
-                                                        &web_fallback_url,
-                                                    )
-                                                {
-                                                    this.notify_user(
-                                                        "error",
-                                                        e.to_string(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    )
-                    // Main content
+                    .child(self.render_nexus_toolbar(&game, cx))
+                    .when(active_filter_count > 0, |col| {
+                        col.child(self.render_nexus_active_filter_chips(cx))
+                    })
+                    .when(filters_open, |col| {
+                        col.child(self.render_nexus_filter_panel(cx))
+                    })
                     .child(if nexus_domain.is_none() {
                         self.render_nexus_missing_domain(&game, cx)
                     } else if self.nexus_loading && self.nexus_results.is_empty() {
@@ -1390,369 +1423,1389 @@ impl ModControlerApp {
                                     .text_color(theme.colors.muted_foreground)
                                     .child("Prueba otro término de búsqueda o cambia los filtros."),
                             )
+                            .when(active_filter_count > 0, |col| {
+                                col.child(
+                                    Button::new("nexus-empty-reset-filters")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::RotateCcw)
+                                        .label("Restablecer filtros")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.nexus_reset_all_filters(window, cx);
+                                        })),
+                                )
+                            })
                             .into_any_element()
                     } else {
-                        let items: Vec<NexusModSummary> = self
-                            .nexus_results
-                            .iter()
-                            .filter(|item| {
-                                nexus_domain.as_deref().is_none_or(|dom| {
-                                    item.game_domain.trim().is_empty()
-                                        || item.game_domain.eq_ignore_ascii_case(dom)
-                                })
-                            })
-                            .cloned()
-                            .collect();
-                        let selected_id = self.nexus_selected_mod_id;
-                        let total = self.nexus_total_count;
-                        let offset = self.nexus_offset;
-                        let page_num = (offset / 24) + 1;
-                        let total_pages = ((total.max(1) - 1) / 24) + 1;
-                        let rows: Vec<Vec<NexusModSummary>> =
-                            items.chunks(cols).map(|c| c.to_vec()).collect();
-
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scrollbar()
-                                    .id(SharedString::from(format!(
-                                        "nexus-results-{}",
-                                        self.nexus_scroll_epoch
-                                    )))
-                                    .p_4()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .children(rows.into_iter().enumerate().map(|(r_idx, chunk)| {
-                                        let fillers = cols.saturating_sub(chunk.len());
-                                        div()
-                                            .id(SharedString::from(format!("nx-row-{r_idx}")))
-                                            .w_full()
-                                            .flex()
-                                            .gap_3()
-                                            .children(chunk.into_iter().map(|item| {
-                                                let is_sel = selected_id == Some(item.mod_id);
-                                                let installed_mod = installed_by_nexus_id
-                                                    .get(&item.mod_id)
-                                                    .or_else(|| {
-                                                        installed_by_name
-                                                            .get(&item.name.trim().to_ascii_lowercase())
-                                                    });
-                                                let status_badge: Option<(&'static str, Hsla, Hsla)> =
-                                                    match installed_mod {
-                                                        Some(local) if local.nexus_mod_id.is_some() => {
-                                                            if is_version_newer(
-                                                                local.nexus_version.as_deref(),
-                                                                &item.version,
-                                                            ) {
-                                                                Some((
-                                                                    "Actualización",
-                                                                    self.palette.warning,
-                                                                    rgb(0x0f1015).into(),
-                                                                ))
-                                                            } else {
-                                                                Some((
-                                                                    "Actualizado",
-                                                                    self.palette.emerald,
-                                                                    rgb(0x0f1015).into(),
-                                                                ))
-                                                            }
-                                                        }
-                                                        Some(_) => Some((
-                                                            "Local",
-                                                            self.palette.accent,
-                                                            self.palette.accent_fg,
-                                                        )),
-                                                        None => None,
-                                                    };
-                                                let thumb_key = nexus_thumb_key(
-                                                    &item.game_domain,
-                                                    item.mod_id,
-                                                );
-                                                let thumb_elem: AnyElement = if let Some(path) =
-                                                    self.nexus_thumb_paths.get(&thumb_key)
-                                                {
-                                                    match self.image_cache.get(path, 0) {
-                                                        Some(ImageEntry::Ready(img_ref)) => {
-                                                            img(img_ref.clone())
-                                                                .w_full()
-                                                                .h_full()
-                                                                .object_fit(ObjectFit::Cover)
-                                                                .into_any_element()
-                                                        }
-                                                        _ => div()
-                                                            .size_full()
-                                                            .bg(self.palette.bg_secondary)
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(
-                                                                Icon::new(IconName::Image)
-                                                                    .size_5()
-                                                                    .text_color(theme.colors.muted_foreground),
-                                                            )
-                                                            .into_any_element(),
-                                                    }
-                                                } else {
-                                                    div()
-                                                        .size_full()
-                                                        .bg(self.palette.bg_secondary)
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(
-                                                            Icon::new(IconName::Package)
-                                                                .size_5()
-                                                                .text_color(theme.colors.muted_foreground),
-                                                        )
-                                                        .into_any_element()
-                                                };
-
-                                                let mod_id = item.mod_id;
-                                                let domain = item.game_domain.clone();
-                                                let cm_mod_name = item.name.clone();
-                                                let cm_domain = item.game_domain.clone();
-                                                let cm_web_url = format!(
-                                                    "https://www.nexusmods.com/{}/mods/{}",
-                                                    item.game_domain, item.mod_id
-                                                );
-                                                let cm_entity = app_entity.clone();
-                                                div()
-                                                    .id(SharedString::from(format!("nx-card-{mod_id}")))
-                                                    .flex_1()
-                                                    .min_w(px(200.0))
-                                                    .h(px(252.0))
-                                                    .rounded(px(6.0))
-                                                    .overflow_hidden()
-                                                    .bg(self.palette.bg_card)
-                                                    .border_1()
-                                                    .border_color(if is_sel {
-                                                        self.palette.accent
-                                                    } else {
-                                                        theme.colors.border
-                                                    })
-                                                    .hover(|s| s.bg(self.palette.bg_card_hover))
-                                                    .cursor_pointer()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                                                        if ev.click_count() >= 2 {
-                                                            this.nexus_full_view = true;
-                                                            if this.nexus_selected_mod_id == Some(mod_id)
-                                                                && this.nexus_selected_detail.is_some()
-                                                            {
-                                                                cx.notify();
-                                                                return;
-                                                            }
-                                                        }
-                                                        this.nexus_load_mod_detail(
-                                                            domain.clone(),
-                                                            mod_id,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .context_menu(move |mut menu, _, _| {
-                                                        let e_copy = cm_entity.clone();
-                                                        let name_copy = cm_mod_name.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new("Copiar nombre del mod")
-                                                                .icon(Icon::new(IconName::Copy))
-                                                                .on_click(move |_, window, cx| {
-                                                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                                                        name_copy.clone(),
-                                                                    ));
-                                                                    e_copy.update(cx, |app, cx| {
-                                                                        app.notify_user(
-                                                                            "success",
-                                                                            format!("Nombre copiado: {name_copy}"),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        );
-                                                        let e_full = cm_entity.clone();
-                                                        let dom_full = cm_domain.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new("Ver ficha completa")
-                                                                .icon(Icon::new(IconName::Eye))
-                                                                .on_click(move |_, window, cx| {
-                                                                    e_full.update(cx, |app, cx| {
-                                                                        app.nexus_full_view = true;
-                                                                        app.nexus_load_mod_detail(
-                                                                            dom_full.clone(),
-                                                                            mod_id,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        );
-                                                        let url_open = cm_web_url.clone();
-                                                        menu.item(
-                                                            PopupMenuItem::new("Abrir en Nexus Mods")
-                                                                .icon(Icon::new(IconName::ExternalLink))
-                                                                .on_click(move |_, _, _| {
-                                                                    let _ = mcp_core::engine::platform::open_url(&url_open);
-                                                                }),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .relative()
-                                                            .w_full()
-                                                            .h(px(136.0))
-                                                            .flex_shrink_0()
-                                                            .overflow_hidden()
-                                                            .bg(self.palette.bg_secondary)
-                                                            .border_b_1()
-                                                            .border_color(theme.colors.border)
-                                                            .child(thumb_elem)
-                                                            .when_some(status_badge, |d, (label, bg, fg)| {
-                                                                d.child(
-                                                                    div()
-                                                                        .absolute()
-                                                                        .top_2()
-                                                                        .right_2()
-                                                                        .px_1p5()
-                                                                        .py(px(1.5))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(bg)
-                                                                        .text_xs()
-                                                                        .font_semibold()
-                                                                        .text_color(fg)
-                                                                        .child(label),
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_h_0()
-                                                            .overflow_hidden()
-                                                            .bg(self.palette.bg_card)
-                                                            .p_2p5()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .justify_between()
-                                                            .gap_1p5()
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .gap_1()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .font_semibold()
-                                                                            .line_clamp(2)
-                                                                            .text_color(theme.colors.foreground)
-                                                                            .child(item.name.clone()),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(theme.colors.muted_foreground)
-                                                                            .truncate()
-                                                                            .child(format!("por {}", item.author)),
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .font_family(mono_font.clone())
-                                                                    .text_xs()
-                                                                    .text_color(theme.colors.muted_foreground)
-                                                                    .child(format!(
-                                                                        "★ {} · ↓ {}",
-                                                                        format_compact_count(item.endorsements),
-                                                                        format_compact_count(item.downloads)
-                                                                    ))
-                                                                    .when(!item.version.is_empty(), |d| {
-                                                                        d.child(format_nexus_version(
-                                                                            &item.version,
-                                                                        ))
-                                                                    }),
-                                                            ),
-                                                    )
-                                            }))
-                                            .children((0..fillers).map(|f_idx| {
-                                                div()
-                                                    .id(SharedString::from(format!("nx-fill-{r_idx}-{f_idx}")))
-                                                    .flex_1()
-                                                    .min_w(px(200.0))
-                                            }))
-                                    })),
-                            )
-                            // Pagination bar
-                            .child(
-                                div()
-                                    .px_4()
-                                    .py_2()
-                                    .border_t_1()
-                                    .border_color(theme.colors.border)
-                                    .bg(self.palette.bg_secondary)
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(mono_font.clone())
-                                            .text_color(theme.colors.muted_foreground)
-                                            .child(format!(
-                                                "{total} mods · Página {page_num} / {total_pages}"
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                Button::new("nx-prev-page")
-                                                    .xsmall()
-                                                    .outline()
-                                                    .disabled(offset == 0 || self.nexus_loading)
-                                                    .icon(IconName::ChevronLeft)
-                                                    .label("Anterior")
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.nexus_offset = this.nexus_offset.saturating_sub(24);
-                                                        this.nexus_browse_game(false, window, cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new("nx-next-page")
-                                                    .xsmall()
-                                                    .outline()
-                                                    .disabled(
-                                                        (offset as u64 + 24) >= total
-                                                            || self.nexus_loading,
-                                                    )
-                                                    .icon(IconName::ChevronRight)
-                                                    .label("Siguiente")
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.nexus_offset = this.nexus_offset.saturating_add(24);
-                                                        this.nexus_browse_game(false, window, cx);
-                                                    })),
-                                            ),
-                                    ),
-                            )
-                            .into_any_element()
+                        self.render_nexus_results_grid(nexus_domain.as_deref(), cols, cx)
                     }),
             )
             .when(inspect_open, |root| {
                 root.child(self.render_nexus_inspector(cx))
             })
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_toolbar(&self, game: &GameProfile, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let app_entity = cx.entity().clone();
+        let current_sort = self.nexus_sort;
+        let current_sort_dir = self.nexus_sort_direction;
+        let active_filter_count = self.nexus_filters.active_count();
+        let adult_filter = self.nexus_filters.adult;
+        let selected_category = self.nexus_filters.category.clone();
+        let facets_snapshot = self.nexus_facets.clone();
+        let facets_loading = self.nexus_facets_loading;
+        let filters_open = self.nexus_filters_open;
+        let account = self.nexus_account.clone();
+        let account_label = match &account {
+            Some(acc) => format!(
+                "@{} · {}",
+                acc.name,
+                if acc.is_premium { "Premium" } else { "Free" }
+            ),
+            None => "Conectar Nexus".to_string(),
+        };
+        let web_fallback_url = nexus_mods_url_for_profile(Some(game), None);
+
+        div()
+            .px_4()
+            .py_2p5()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .bg(self.palette.bg_secondary)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .max_w(px(460.0))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.nexus_search_input)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(px(14.0))
+                                        .text_color(theme.colors.muted_foreground),
+                                )
+                                .cleanable(true),
+                        ),
+                    )
+                    .child(
+                        Button::new("nexus-search-btn")
+                            .small()
+                            .primary()
+                            .icon(IconName::Search)
+                            .label("Buscar")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.nexus_browse_game(true, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("nexus-sort-btn")
+                            .small()
+                            .outline()
+                            .icon(IconName::SlidersHorizontal)
+                            .label(current_sort.label())
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                let sort_entity = app_entity.clone();
+                                move |mut menu, _, _| {
+                                    for &sort_opt in NexusSort::all() {
+                                        let e = sort_entity.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(sort_opt.label())
+                                                .checked(current_sort == sort_opt)
+                                                .on_click(move |_, window, cx| {
+                                                    e.update(cx, |app, cx| {
+                                                        app.nexus_sort = sort_opt;
+                                                        app.nexus_browse_game(true, window, cx);
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                }
+                            }),
+                    )
+                    .when(current_sort.supports_direction(), |row| {
+                        row.child(
+                            Button::new("nexus-sort-dir-btn")
+                                .small()
+                                .outline()
+                                .label(if current_sort_dir == NexusSortDirection::Desc {
+                                    "↓"
+                                } else {
+                                    "↑"
+                                })
+                                .tooltip(format!(
+                                    "Orden: {} (clic para invertir)",
+                                    current_sort_dir.label()
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.nexus_sort_direction = this.nexus_sort_direction.toggle();
+                                    this.nexus_browse_game(true, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("nexus-category-quick-btn")
+                            .small()
+                            .when(selected_category.is_some(), |b| b.primary())
+                            .when(selected_category.is_none(), |b| b.outline())
+                            .icon(IconName::Layers)
+                            .label(
+                                selected_category
+                                    .clone()
+                                    .unwrap_or_else(|| "Categoría".to_string()),
+                            )
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                let cat_entity = app_entity.clone();
+                                let facets_cat = facets_snapshot.clone();
+                                let sel_cat = selected_category.clone();
+                                move |mut menu, _, _| {
+                                    let e_all = cat_entity.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new("Todas las categorías")
+                                            .checked(sel_cat.is_none())
+                                            .on_click(move |_, window, cx| {
+                                                e_all.update(cx, |app, cx| {
+                                                    app.nexus_filters.category = None;
+                                                    app.nexus_browse_game(true, window, cx);
+                                                });
+                                            }),
+                                    );
+                                    if let Some(ref f) = facets_cat {
+                                        for item in &f.categories {
+                                            let e = cat_entity.clone();
+                                            let cat_name = item.name.clone();
+                                            let is_sel =
+                                                sel_cat.as_deref() == Some(cat_name.as_str());
+                                            menu = menu.item(
+                                                PopupMenuItem::new(format!(
+                                                    "{} ({})",
+                                                    item.name, item.count
+                                                ))
+                                                .checked(is_sel)
+                                                .on_click(move |_, window, cx| {
+                                                    let cname = cat_name.clone();
+                                                    e.update(cx, |app, cx| {
+                                                        app.nexus_filters.category = Some(cname);
+                                                        app.nexus_browse_game(true, window, cx);
+                                                    });
+                                                }),
+                                            );
+                                        }
+                                    } else if facets_loading {
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Cargando categorías...")
+                                                .disabled(true),
+                                        );
+                                    }
+                                    menu
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("nexus-adult-toggle")
+                            .small()
+                            .when(adult_filter != NexusAdultFilter::Exclude, |b| b.primary())
+                            .when(adult_filter == NexusAdultFilter::Exclude, |b| b.outline())
+                            .icon(match adult_filter {
+                                NexusAdultFilter::Exclude => IconName::EyeOff,
+                                NexusAdultFilter::IncludeAll | NexusAdultFilter::OnlyAdult => {
+                                    IconName::Eye
+                                }
+                            })
+                            .label(adult_filter.label())
+                            .tooltip("Cambiar filtro +18 (Sin +18 / Con +18 / Solo +18)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.nexus_filters.adult = this.nexus_filters.adult.next();
+                                this.nexus_browse_game(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("nexus-filters-toggle-btn")
+                            .small()
+                            .when(filters_open || active_filter_count > 0, |b| b.primary())
+                            .when(!filters_open && active_filter_count == 0, |b| b.outline())
+                            .icon(IconName::ListFilter)
+                            .label(if active_filter_count > 0 {
+                                format!("Filtros ({active_filter_count})")
+                            } else {
+                                "Filtros".to_string()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.nexus_filters_open = !this.nexus_filters_open;
+                                if this.nexus_filters_open
+                                    && this.nexus_facets.is_none()
+                                    && !this.nexus_facets_loading
+                                {
+                                    this.nexus_load_game_facets(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("nexus-account-pill")
+                            .small()
+                            .outline()
+                            .icon(if account.is_some() {
+                                IconName::UserCheck
+                            } else {
+                                IconName::KeyRound
+                            })
+                            .label(account_label)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings_subtab = SettingsTab::Nexus;
+                                this.select_tab(NavTab::Settings, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("nexus-web-fallback")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ExternalLink)
+                            .tooltip("Abrir página en navegador externo")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Err(e) =
+                                    mcp_core::engine::platform::open_url(&web_fallback_url)
+                                {
+                                    this.notify_user("error", e.to_string(), window, cx);
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_results_grid(
+        &self,
+        nexus_domain: Option<&str>,
+        cols: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mono_font = theme.mono_font_family.clone();
+        let app_entity = cx.entity().clone();
+
+        let mut installed_by_nexus_id: HashMap<u64, mcp_core::engine::catalog::ModItem> =
+            HashMap::new();
+        let mut installed_by_name: HashMap<String, mcp_core::engine::catalog::ModItem> =
+            HashMap::new();
+        for m in self.all_mods() {
+            if let Some(nid) = m.nexus_mod_id {
+                installed_by_nexus_id.entry(nid).or_insert_with(|| m.clone());
+            }
+            installed_by_name
+                .entry(m.name.trim().to_ascii_lowercase())
+                .or_insert(m);
+        }
+
+        let items: Vec<NexusModSummary> = self
+            .nexus_results
+            .iter()
+            .filter(|item| {
+                nexus_domain.is_none_or(|dom| {
+                    item.game_domain.trim().is_empty() || item.game_domain.eq_ignore_ascii_case(dom)
+                })
+            })
+            .cloned()
+            .collect();
+        let selected_id = self.nexus_selected_mod_id;
+        let total = self.nexus_total_count;
+        let offset = self.nexus_offset;
+        let page_num = (offset / 24) + 1;
+        let total_pages = ((total.max(1) - 1) / 24) + 1;
+        let rows: Vec<Vec<NexusModSummary>> = items.chunks(cols).map(|c| c.to_vec()).collect();
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from(format!(
+                        "nexus-results-{}",
+                        self.nexus_scroll_epoch
+                    )))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(rows.into_iter().enumerate().map(|(r_idx, chunk)| {
+                        let fillers = cols.saturating_sub(chunk.len());
+                        div()
+                            .id(SharedString::from(format!("nx-row-{r_idx}")))
+                            .w_full()
+                            .flex()
+                            .gap_3()
+                            .children(chunk.into_iter().map(|item| {
+                                let is_sel = selected_id == Some(item.mod_id);
+                                let installed_mod = installed_by_nexus_id
+                                    .get(&item.mod_id)
+                                    .or_else(|| {
+                                        installed_by_name
+                                            .get(&item.name.trim().to_ascii_lowercase())
+                                    });
+                                let status_badge: Option<(&'static str, Hsla, Hsla)> =
+                                    match installed_mod {
+                                        Some(local) if local.nexus_mod_id.is_some() => {
+                                            if is_version_newer(
+                                                local.nexus_version.as_deref(),
+                                                &item.version,
+                                            ) {
+                                                Some((
+                                                    "Actualización",
+                                                    self.palette.warning,
+                                                    rgb(0x0f1015).into(),
+                                                ))
+                                            } else {
+                                                Some((
+                                                    "Actualizado",
+                                                    self.palette.emerald,
+                                                    rgb(0x0f1015).into(),
+                                                ))
+                                            }
+                                        }
+                                        Some(_) => Some((
+                                            "Local",
+                                            self.palette.accent,
+                                            self.palette.accent_fg,
+                                        )),
+                                        None => None,
+                                    };
+                                let thumb_key = nexus_thumb_key(&item.game_domain, item.mod_id);
+                                let thumb_elem: AnyElement = if let Some(path) =
+                                    self.nexus_thumb_paths.get(&thumb_key)
+                                {
+                                    match self.image_cache.get(path, 0) {
+                                        Some(ImageEntry::Ready(img_ref)) => img(img_ref.clone())
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .into_any_element(),
+                                        _ => div()
+                                            .size_full()
+                                            .bg(self.palette.bg_secondary)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                Icon::new(IconName::Image)
+                                                    .size_5()
+                                                    .text_color(theme.colors.muted_foreground),
+                                            )
+                                            .into_any_element(),
+                                    }
+                                } else {
+                                    div()
+                                        .size_full()
+                                        .bg(self.palette.bg_secondary)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::Package)
+                                                .size_5()
+                                                .text_color(theme.colors.muted_foreground),
+                                        )
+                                        .into_any_element()
+                                };
+
+                                let mod_id = item.mod_id;
+                                let domain = item.game_domain.clone();
+                                let cm_mod_name = item.name.clone();
+                                let cm_domain = item.game_domain.clone();
+                                let cm_web_url = format!(
+                                    "https://www.nexusmods.com/{}/mods/{}",
+                                    item.game_domain, item.mod_id
+                                );
+                                let cm_entity = app_entity.clone();
+                                div()
+                                    .id(SharedString::from(format!("nx-card-{mod_id}")))
+                                    .flex_1()
+                                    .min_w(px(200.0))
+                                    .h(px(252.0))
+                                    .rounded(px(6.0))
+                                    .overflow_hidden()
+                                    .bg(self.palette.bg_card)
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        self.palette.accent
+                                    } else {
+                                        theme.colors.border
+                                    })
+                                    .hover(|s| s.bg(self.palette.bg_card_hover))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_col()
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                        if ev.click_count() >= 2 {
+                                            this.nexus_full_view = true;
+                                            if this.nexus_selected_mod_id == Some(mod_id)
+                                                && this.nexus_selected_detail.is_some()
+                                            {
+                                                cx.notify();
+                                                return;
+                                            }
+                                        }
+                                        this.nexus_load_mod_detail(
+                                            domain.clone(),
+                                            mod_id,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .context_menu(move |mut menu, _, _| {
+                                        let e_copy = cm_entity.clone();
+                                        let name_copy = cm_mod_name.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Copiar nombre del mod")
+                                                .icon(Icon::new(IconName::Copy))
+                                                .on_click(move |_, window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            name_copy.clone(),
+                                                        ),
+                                                    );
+                                                    e_copy.update(cx, |app, cx| {
+                                                        app.notify_user(
+                                                            "success",
+                                                            format!("Nombre copiado: {name_copy}"),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                        let e_full = cm_entity.clone();
+                                        let dom_full = cm_domain.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Ver ficha completa")
+                                                .icon(Icon::new(IconName::Eye))
+                                                .on_click(move |_, window, cx| {
+                                                    e_full.update(cx, |app, cx| {
+                                                        app.nexus_full_view = true;
+                                                        app.nexus_load_mod_detail(
+                                                            dom_full.clone(),
+                                                            mod_id,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                        let url_open = cm_web_url.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Abrir en Nexus Mods")
+                                                .icon(Icon::new(IconName::ExternalLink))
+                                                .on_click(move |_, _, _| {
+                                                    let _ = mcp_core::engine::platform::open_url(
+                                                        &url_open,
+                                                    );
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(136.0))
+                                            .flex_shrink_0()
+                                            .overflow_hidden()
+                                            .bg(self.palette.bg_secondary)
+                                            .border_b_1()
+                                            .border_color(theme.colors.border)
+                                            .child(thumb_elem)
+                                            .when_some(status_badge, |d, (label, bg, fg)| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_2()
+                                                        .right_2()
+                                                        .px_1p5()
+                                                        .py(px(1.5))
+                                                        .rounded(px(4.0))
+                                                        .bg(bg)
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(fg)
+                                                        .child(label),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_hidden()
+                                            .bg(self.palette.bg_card)
+                                            .p_2p5()
+                                            .flex()
+                                            .flex_col()
+                                            .justify_between()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .line_clamp(2)
+                                                            .text_color(theme.colors.foreground)
+                                                            .child(item.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(
+                                                                theme.colors.muted_foreground,
+                                                            )
+                                                            .truncate()
+                                                            .child(format!("por {}", item.author)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .font_family(mono_font.clone())
+                                                    .text_xs()
+                                                    .text_color(theme.colors.muted_foreground)
+                                                    .child(format!(
+                                                        "★ {} · ↓ {}",
+                                                        format_compact_count(item.endorsements),
+                                                        format_compact_count(item.downloads)
+                                                    ))
+                                                    .when(!item.version.is_empty(), |d| {
+                                                        d.child(format_nexus_version(&item.version))
+                                                    }),
+                                            ),
+                                    )
+                            }))
+                            .children((0..fillers).map(|f_idx| {
+                                div()
+                                    .id(SharedString::from(format!("nx-fill-{r_idx}-{f_idx}")))
+                                    .flex_1()
+                                    .min_w(px(200.0))
+                            }))
+                    })),
+            )
+            // Pagination bar
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.colors.border)
+                    .bg(self.palette.bg_secondary)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .text_color(theme.colors.muted_foreground)
+                            .child(format!("{total} mods · Página {page_num} / {total_pages}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("nx-prev-page")
+                                    .xsmall()
+                                    .outline()
+                                    .disabled(offset == 0 || self.nexus_loading)
+                                    .icon(IconName::ChevronLeft)
+                                    .label("Anterior")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.nexus_offset = this.nexus_offset.saturating_sub(24);
+                                        this.nexus_browse_game(false, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("nx-next-page")
+                                    .xsmall()
+                                    .outline()
+                                    .disabled((offset as u64 + 24) >= total || self.nexus_loading)
+                                    .icon(IconName::ChevronRight)
+                                    .label("Siguiente")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.nexus_offset = this.nexus_offset.saturating_add(24);
+                                        this.nexus_browse_game(false, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_active_filter_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let f = &self.nexus_filters;
+        let mut chips: Vec<AnyElement> = Vec::new();
+        let mut chip_idx: usize = 0;
+
+        let mut push_chip = |label: String,
+                             on_remove: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
+            let id = SharedString::from(format!("nx-chip-{chip_idx}"));
+            chip_idx += 1;
+            chips.push(
+                Button::new(id)
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::X)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        on_remove(this, window, cx);
+                        this.nexus_browse_game(true, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        };
+
+        if let Some(ref cat) = f.category {
+            push_chip(
+                format!("Categoría: {cat}"),
+                Box::new(|this, _, _| this.nexus_filters.category = None),
+            );
+        }
+        if let Some(ref lang) = f.language {
+            push_chip(
+                format!("Idioma: {lang}"),
+                Box::new(|this, _, _| this.nexus_filters.language = None),
+            );
+        }
+        for tag in &f.include_tags {
+            let t = tag.clone();
+            push_chip(
+                format!("+Tag: {tag}"),
+                Box::new(move |this, _, _| {
+                    this.nexus_filters.include_tags.retain(|x| x != &t);
+                }),
+            );
+        }
+        for tag in &f.exclude_tags {
+            let t = tag.clone();
+            push_chip(
+                format!("-Tag: {tag}"),
+                Box::new(move |this, _, _| {
+                    this.nexus_filters.exclude_tags.retain(|x| x != &t);
+                }),
+            );
+        }
+        if let Some(ref author) = f.author {
+            push_chip(
+                format!("Autor: {author}"),
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.author = None;
+                    let input = this.nexus_filter_author_input.clone();
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if let Some(ref uploader) = f.uploader {
+            push_chip(
+                format!("Uploader: {uploader}"),
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.uploader = None;
+                    let input = this.nexus_filter_uploader_input.clone();
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if let Some(ref desc) = f.description {
+            push_chip(
+                format!("Desc: {desc}"),
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.description = None;
+                    let input = this.nexus_filter_description_input.clone();
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if let Some(mod_id) = f.mod_id {
+            push_chip(
+                format!("Mod ID: {mod_id}"),
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.mod_id = None;
+                    let input = this.nexus_filter_mod_id_input.clone();
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if f.adult != NexusAdultFilter::Exclude {
+            push_chip(
+                f.adult.label().to_string(),
+                Box::new(|this, _, _| this.nexus_filters.adult = NexusAdultFilter::Exclude),
+            );
+        }
+        if let Some(label) = format_range_chip(
+            "Descargas",
+            f.min_downloads.map(format_compact_count),
+            f.max_downloads.map(format_compact_count),
+        ) {
+            push_chip(
+                label,
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.min_downloads = None;
+                    this.nexus_filters.max_downloads = None;
+                    let min_i = this.nexus_filter_min_downloads_input.clone();
+                    let max_i = this.nexus_filter_max_downloads_input.clone();
+                    min_i.update(cx, |s, cx| s.set_value("", window, cx));
+                    max_i.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if let Some(label) = format_range_chip(
+            "Endorsements",
+            f.min_endorsements.map(format_compact_count),
+            f.max_endorsements.map(format_compact_count),
+        ) {
+            push_chip(
+                label,
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.min_endorsements = None;
+                    this.nexus_filters.max_endorsements = None;
+                    let min_i = this.nexus_filter_min_endorsements_input.clone();
+                    let max_i = this.nexus_filter_max_endorsements_input.clone();
+                    min_i.update(cx, |s, cx| s.set_value("", window, cx));
+                    max_i.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if let Some(label) = format_range_chip(
+            "Tamaño",
+            f.min_file_size_kb.map(format_kb_as_mb),
+            f.max_file_size_kb.map(format_kb_as_mb),
+        ) {
+            push_chip(
+                label,
+                Box::new(|this, window, cx| {
+                    this.nexus_filters.min_file_size_kb = None;
+                    this.nexus_filters.max_file_size_kb = None;
+                    let min_i = this.nexus_filter_min_size_mb_input.clone();
+                    let max_i = this.nexus_filter_max_size_mb_input.clone();
+                    min_i.update(cx, |s, cx| s.set_value("", window, cx));
+                    max_i.update(cx, |s, cx| s.set_value("", window, cx));
+                }),
+            );
+        }
+        if f.created_within != NexusTimeRange::Any {
+            push_chip(
+                format!("Creado: {}", f.created_within.label()),
+                Box::new(|this, _, _| this.nexus_filters.created_within = NexusTimeRange::Any),
+            );
+        }
+        if f.updated_within != NexusTimeRange::Any {
+            push_chip(
+                format!("Actualizado: {}", f.updated_within.label()),
+                Box::new(|this, _, _| this.nexus_filters.updated_within = NexusTimeRange::Any),
+            );
+        }
+        if let Some(v) = f.has_updated {
+            push_chip(
+                tri_state_bool_label("Actualizado", Some(v)),
+                Box::new(|this, _, _| this.nexus_filters.has_updated = None),
+            );
+        }
+        if let Some(v) = f.supports_vortex {
+            push_chip(
+                tri_state_bool_label("Vortex", Some(v)),
+                Box::new(|this, _, _| this.nexus_filters.supports_vortex = None),
+            );
+        }
+        if let Some(v) = f.direct_download_enabled {
+            push_chip(
+                tri_state_bool_label("Descarga directa", Some(v)),
+                Box::new(|this, _, _| this.nexus_filters.direct_download_enabled = None),
+            );
+        }
+
+        div()
+            .px_4()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .bg(self.palette.bg_secondary)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .children(chips)
+            .child(
+                Button::new("nx-chips-clear-all")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::RotateCcw)
+                    .label("Limpiar")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.nexus_reset_all_filters(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_filter_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .bg(self.palette.bg_card)
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(self.render_nexus_filter_row_facets(cx))
+            .child(self.render_nexus_filter_row_text(cx))
+            .child(self.render_nexus_filter_row_ranges(cx))
+            .child(self.render_nexus_filter_row_flags(cx))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_filter_row_facets(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app_entity = cx.entity().clone();
+        let f = &self.nexus_filters;
+        let facets = self.nexus_facets.clone();
+        let facets_loading = self.nexus_facets_loading;
+
+        let cat_label = f
+            .category
+            .clone()
+            .unwrap_or_else(|| "Categoría: Todas".to_string());
+        let lang_label = f
+            .language
+            .clone()
+            .unwrap_or_else(|| "Idioma: Todos".to_string());
+        let inc_tags_label = if f.include_tags.is_empty() {
+            "Incluir etiquetas".to_string()
+        } else {
+            format!("Incluir etiquetas ({})", f.include_tags.len())
+        };
+        let exc_tags_label = if f.exclude_tags.is_empty() {
+            "Excluir etiquetas".to_string()
+        } else {
+            format!("Excluir etiquetas ({})", f.exclude_tags.len())
+        };
+
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("nx-fp-category")
+                    .small()
+                    .when(f.category.is_some(), |b| b.primary())
+                    .when(f.category.is_none(), |b| b.outline())
+                    .icon(IconName::Layers)
+                    .label(cat_label)
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let facets_c = facets.clone();
+                        let cur = f.category.clone();
+                        move |mut menu, _, _| {
+                            let e_all = e.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Todas las categorías")
+                                    .checked(cur.is_none())
+                                    .on_click(move |_, window, cx| {
+                                        e_all.update(cx, |app, cx| {
+                                            app.nexus_filters.category = None;
+                                            app.nexus_browse_game(true, window, cx);
+                                        });
+                                    }),
+                            );
+                            if let Some(ref fc) = facets_c {
+                                for item in &fc.categories {
+                                    let e_item = e.clone();
+                                    let name = item.name.clone();
+                                    let checked = cur.as_deref() == Some(name.as_str());
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!(
+                                            "{} ({})",
+                                            item.name, item.count
+                                        ))
+                                        .checked(checked)
+                                        .on_click(move |_, window, cx| {
+                                            let val = name.clone();
+                                            e_item.update(cx, |app, cx| {
+                                                app.nexus_filters.category = Some(val);
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                            } else if facets_loading {
+                                menu = menu.item(
+                                    PopupMenuItem::new("Cargando categorías...").disabled(true),
+                                );
+                            }
+                            menu
+                        }
+                    }),
+            )
+            .child(
+                Button::new("nx-fp-language")
+                    .small()
+                    .when(f.language.is_some(), |b| b.primary())
+                    .when(f.language.is_none(), |b| b.outline())
+                    .icon(IconName::Globe)
+                    .label(lang_label)
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let facets_c = facets.clone();
+                        let cur = f.language.clone();
+                        move |mut menu, _, _| {
+                            let e_all = e.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Todos los idiomas")
+                                    .checked(cur.is_none())
+                                    .on_click(move |_, window, cx| {
+                                        e_all.update(cx, |app, cx| {
+                                            app.nexus_filters.language = None;
+                                            app.nexus_browse_game(true, window, cx);
+                                        });
+                                    }),
+                            );
+                            if let Some(ref fc) = facets_c {
+                                for item in &fc.languages {
+                                    let e_item = e.clone();
+                                    let name = item.name.clone();
+                                    let checked = cur.as_deref() == Some(name.as_str());
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!(
+                                            "{} ({})",
+                                            item.name, item.count
+                                        ))
+                                        .checked(checked)
+                                        .on_click(move |_, window, cx| {
+                                            let val = name.clone();
+                                            e_item.update(cx, |app, cx| {
+                                                app.nexus_filters.language = Some(val);
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                            } else if facets_loading {
+                                menu = menu.item(
+                                    PopupMenuItem::new("Cargando idiomas...").disabled(true),
+                                );
+                            }
+                            menu
+                        }
+                    }),
+            )
+            .child(
+                Button::new("nx-fp-inc-tags")
+                    .small()
+                    .when(!f.include_tags.is_empty(), |b| b.primary())
+                    .when(f.include_tags.is_empty(), |b| b.outline())
+                    .icon(IconName::Check)
+                    .label(inc_tags_label)
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let facets_c = facets.clone();
+                        let cur = f.include_tags.clone();
+                        move |mut menu, _, _| {
+                            if !cur.is_empty() {
+                                let e_clr = e.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Limpiar etiquetas incluidas").on_click(
+                                        move |_, window, cx| {
+                                            e_clr.update(cx, |app, cx| {
+                                                app.nexus_filters.include_tags.clear();
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            if let Some(ref fc) = facets_c {
+                                for item in fc.tags.iter().take(40) {
+                                    let e_item = e.clone();
+                                    let name = item.name.clone();
+                                    let checked = cur.iter().any(|t| t == &name);
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!(
+                                            "{} ({})",
+                                            item.name, item.count
+                                        ))
+                                        .checked(checked)
+                                        .on_click(move |_, window, cx| {
+                                            let val = name.clone();
+                                            e_item.update(cx, |app, cx| {
+                                                let tags = &mut app.nexus_filters.include_tags;
+                                                if let Some(pos) =
+                                                    tags.iter().position(|t| t == &val)
+                                                {
+                                                    tags.remove(pos);
+                                                } else {
+                                                    tags.push(val.clone());
+                                                    app.nexus_filters
+                                                        .exclude_tags
+                                                        .retain(|t| t != &val);
+                                                }
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                            } else if facets_loading {
+                                menu = menu.item(
+                                    PopupMenuItem::new("Cargando etiquetas...").disabled(true),
+                                );
+                            }
+                            menu
+                        }
+                    }),
+            )
+            .child(
+                Button::new("nx-fp-exc-tags")
+                    .small()
+                    .when(!f.exclude_tags.is_empty(), |b| b.primary())
+                    .when(f.exclude_tags.is_empty(), |b| b.outline())
+                    .icon(IconName::X)
+                    .label(exc_tags_label)
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let facets_c = facets.clone();
+                        let cur = f.exclude_tags.clone();
+                        move |mut menu, _, _| {
+                            if !cur.is_empty() {
+                                let e_clr = e.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new("Limpiar etiquetas excluidas").on_click(
+                                        move |_, window, cx| {
+                                            e_clr.update(cx, |app, cx| {
+                                                app.nexus_filters.exclude_tags.clear();
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            if let Some(ref fc) = facets_c {
+                                for item in fc.tags.iter().take(40) {
+                                    let e_item = e.clone();
+                                    let name = item.name.clone();
+                                    let checked = cur.iter().any(|t| t == &name);
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!(
+                                            "{} ({})",
+                                            item.name, item.count
+                                        ))
+                                        .checked(checked)
+                                        .on_click(move |_, window, cx| {
+                                            let val = name.clone();
+                                            e_item.update(cx, |app, cx| {
+                                                let tags = &mut app.nexus_filters.exclude_tags;
+                                                if let Some(pos) =
+                                                    tags.iter().position(|t| t == &val)
+                                                {
+                                                    tags.remove(pos);
+                                                } else {
+                                                    tags.push(val.clone());
+                                                    app.nexus_filters
+                                                        .include_tags
+                                                        .retain(|t| t != &val);
+                                                }
+                                                app.nexus_browse_game(true, window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                            } else if facets_loading {
+                                menu = menu.item(
+                                    PopupMenuItem::new("Cargando etiquetas...").disabled(true),
+                                );
+                            }
+                            menu
+                        }
+                    }),
+            )
+            .child(
+                Button::new("nx-fp-created")
+                    .small()
+                    .when(f.created_within != NexusTimeRange::Any, |b| b.primary())
+                    .when(f.created_within == NexusTimeRange::Any, |b| b.outline())
+                    .icon(IconName::Clock)
+                    .label(format!("Creado: {}", f.created_within.label()))
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let cur = f.created_within;
+                        move |menu, _, _| {
+                            build_time_range_menu(menu, cur, e.clone(), |flt, v| {
+                                flt.created_within = v;
+                            })
+                        }
+                    }),
+            )
+            .child(
+                Button::new("nx-fp-updated-range")
+                    .small()
+                    .when(f.updated_within != NexusTimeRange::Any, |b| b.primary())
+                    .when(f.updated_within == NexusTimeRange::Any, |b| b.outline())
+                    .icon(IconName::Clock)
+                    .label(format!("Actualizado: {}", f.updated_within.label()))
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let e = app_entity.clone();
+                        let cur = f.updated_within;
+                        move |menu, _, _| {
+                            build_time_range_menu(menu, cur, e.clone(), |flt, v| {
+                                flt.updated_within = v;
+                            })
+                        }
+                    }),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_filter_row_text(&self, _cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(170.0))
+                    .child(Input::new(&self.nexus_filter_author_input).small().cleanable(true)),
+            )
+            .child(
+                div()
+                    .w(px(170.0))
+                    .child(Input::new(&self.nexus_filter_uploader_input).small().cleanable(true)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(200.0))
+                    .child(Input::new(&self.nexus_filter_description_input).small().cleanable(true)),
+            )
+            .child(
+                div()
+                    .w(px(120.0))
+                    .child(Input::new(&self.nexus_filter_mod_id_input).small().cleanable(true)),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_filter_row_ranges(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child("Descargas:"),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .child(Input::new(&self.nexus_filter_min_downloads_input).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .child(Input::new(&self.nexus_filter_max_downloads_input).small()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child("Endorsements:"),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .child(Input::new(&self.nexus_filter_min_endorsements_input).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .child(Input::new(&self.nexus_filter_max_endorsements_input).small()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child("Tamaño (MB):"),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .child(Input::new(&self.nexus_filter_min_size_mb_input).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .child(Input::new(&self.nexus_filter_max_size_mb_input).small()),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_nexus_filter_row_flags(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app_entity = cx.entity().clone();
+        let f = &self.nexus_filters;
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("nx-fp-has-updated")
+                            .small()
+                            .when(f.has_updated.is_some(), |b| b.primary())
+                            .when(f.has_updated.is_none(), |b| b.outline())
+                            .label(tri_state_bool_label("Actualizado", f.has_updated))
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                                let e = app_entity.clone();
+                                let cur = f.has_updated;
+                                move |menu, _, _| {
+                                    build_tri_state_bool_menu(menu, cur, e.clone(), |flt, v| {
+                                        flt.has_updated = v;
+                                    })
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("nx-fp-vortex")
+                            .small()
+                            .when(f.supports_vortex.is_some(), |b| b.primary())
+                            .when(f.supports_vortex.is_none(), |b| b.outline())
+                            .label(tri_state_bool_label("Vortex", f.supports_vortex))
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                                let e = app_entity.clone();
+                                let cur = f.supports_vortex;
+                                move |menu, _, _| {
+                                    build_tri_state_bool_menu(menu, cur, e.clone(), |flt, v| {
+                                        flt.supports_vortex = v;
+                                    })
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("nx-fp-direct-dl")
+                            .small()
+                            .when(f.direct_download_enabled.is_some(), |b| b.primary())
+                            .when(f.direct_download_enabled.is_none(), |b| b.outline())
+                            .label(tri_state_bool_label(
+                                "Descarga directa",
+                                f.direct_download_enabled,
+                            ))
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                                let e = app_entity.clone();
+                                let cur = f.direct_download_enabled;
+                                move |menu, _, _| {
+                                    build_tri_state_bool_menu(menu, cur, e.clone(), |flt, v| {
+                                        flt.direct_download_enabled = v;
+                                    })
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("nx-fp-clear")
+                            .small()
+                            .outline()
+                            .icon(IconName::RotateCcw)
+                            .label("Limpiar todo")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.nexus_reset_all_filters(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("nx-fp-apply")
+                            .small()
+                            .primary()
+                            .icon(IconName::Search)
+                            .label("Aplicar filtros")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.nexus_browse_game(true, window, cx);
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 

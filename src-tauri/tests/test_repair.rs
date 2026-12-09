@@ -42,6 +42,7 @@ fn test_repair_relocated_strategy() {
         supports_reshade: false,
         supports_vortex_bridge: false,
         is_installed: true,
+        recipe: None,
     };
 
     let mut catalog = GameCatalog::default();
@@ -132,6 +133,7 @@ fn test_repair_from_zip_archive_strategy() {
         supports_reshade: false,
         supports_vortex_bridge: true,
         is_installed: true,
+        recipe: None,
     };
 
     let mut catalog = GameCatalog::default();
