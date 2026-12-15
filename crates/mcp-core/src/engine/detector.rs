@@ -33,43 +33,38 @@ pub struct ModDetector;
 
 impl ModDetector {
     pub fn clean_mod_name(stem: &str) -> String {
+        use std::sync::OnceLock;
+        static RE_NEXUS_TS: OnceLock<Regex> = OnceLock::new();
+        static RE_DATE: OnceLock<Regex> = OnceLock::new();
+        static RE_NEXUS_SUFFIX: OnceLock<Regex> = OnceLock::new();
+        static RE_HASH: OnceLock<Regex> = OnceLock::new();
+        static RE_OPEN_PAREN: OnceLock<Regex> = OnceLock::new();
+        static RE_CLOSE_PAREN: OnceLock<Regex> = OnceLock::new();
+        static RE_UNDERSCORES: OnceLock<Regex> = OnceLock::new();
+        static RE_SPACES: OnceLock<Regex> = OnceLock::new();
+
+        let re_nexus_ts = RE_NEXUS_TS.get_or_init(|| {
+            Regex::new(r"\s+\d+\s+\d+\s+\d{4}-\d{2}-\d{2}T[\d\-Zz]+\s+[a-zA-Z0-9]+").unwrap()
+        });
+        let re_date = RE_DATE
+            .get_or_init(|| Regex::new(r"[\s_]\d{4}[-_]\d{2}[-_]\d{2}(T[\d\-Zz]+)?").unwrap());
+        let re_nexus_suffix = RE_NEXUS_SUFFIX.get_or_init(|| Regex::new(r"-\d+-\d+.*$").unwrap());
+        let re_hash = RE_HASH.get_or_init(|| Regex::new(r"[\s_\-][a-fA-F0-9]{10,}$").unwrap());
+        let re_open_paren = RE_OPEN_PAREN.get_or_init(|| Regex::new(r"([a-zA-Z0-9])\(").unwrap());
+        let re_close_paren =
+            RE_CLOSE_PAREN.get_or_init(|| Regex::new(r"\)([a-zA-Z0-9])").unwrap());
+        let re_underscores = RE_UNDERSCORES.get_or_init(|| Regex::new(r"[_]+").unwrap());
+        let re_spaces = RE_SPACES.get_or_init(|| Regex::new(r"\s{2,}").unwrap());
+
         let mut name = stem.to_string();
-
-        // 1. Remover timestamp ISO de Nexus y tokens de descarga (ej: " 815 1 2026-08-15T17-36Z uhO0pkP6n")
-        if let Ok(re) = Regex::new(r"\s+\d+\s+\d+\s+\d{4}-\d{2}-\d{2}T[\d\-Zz]+\s+[a-zA-Z0-9]+") {
-            name = re.replace_all(&name, "").to_string();
-        }
-
-        // 2. Remover fechas completas: _2024-05-12 o 2024-05-12T...
-        if let Ok(re) = Regex::new(r"[\s_]\d{4}[-_]\d{2}[-_]\d{2}(T[\d\-Zz]+)?") {
-            name = re.replace_all(&name, "").to_string();
-        }
-
-        // 3. Remover sufijos de Nexus: -<mod_id>-<ver>-<timestamp> (ej: "-719-1-0-1757290038")
-        if let Ok(re) = Regex::new(r"-\d+-\d+.*$") {
-            name = re.replace_all(&name, "").to_string();
-        }
-
-        // 4. Remover hashes largos alfanuméricos al final (_a1b2c3d4e5f6)
-        if let Ok(re) = Regex::new(r"[\s_\-][a-fA-F0-9]{10,}$") {
-            name = re.replace_all(&name, "").to_string();
-        }
-
-        // 5. Normalizar espacios alrededor de paréntesis pegados: "Vanilla(Dirty)" -> "Vanilla (Dirty)"
-        if let Ok(re) = Regex::new(r"([a-zA-Z0-9])\(") {
-            name = re.replace_all(&name, "$1 (").to_string();
-        }
-        if let Ok(re) = Regex::new(r"\)([a-zA-Z0-9])") {
-            name = re.replace_all(&name, ") $1").to_string();
-        }
-
-        // 6. Reemplazar múltiples guiones bajos o dobles espacios
-        if let Ok(re) = Regex::new(r"[_]+") {
-            name = re.replace_all(&name, " ").to_string();
-        }
-        if let Ok(re) = Regex::new(r"\s{2,}") {
-            name = re.replace_all(&name, " ").to_string();
-        }
+        name = re_nexus_ts.replace_all(&name, "").into_owned();
+        name = re_date.replace_all(&name, "").into_owned();
+        name = re_nexus_suffix.replace_all(&name, "").into_owned();
+        name = re_hash.replace_all(&name, "").into_owned();
+        name = re_open_paren.replace_all(&name, "$1 (").into_owned();
+        name = re_close_paren.replace_all(&name, ") $1").into_owned();
+        name = re_underscores.replace_all(&name, " ").into_owned();
+        name = re_spaces.replace_all(&name, " ").into_owned();
 
         let clean = name.trim().to_string();
         if clean.is_empty() {

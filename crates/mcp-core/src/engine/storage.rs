@@ -164,6 +164,22 @@ pub fn glob_matches(pattern: &str, value: &str) -> bool {
     let value = value.replace('\\', "/").to_lowercase();
     // Windows' *.* also includes files without an extension.
     let pattern = pattern.replace("*.*", "*");
+    if pattern == "*" {
+        return true;
+    }
+    if !pattern.contains('?') {
+        if let Some(suffix) = pattern.strip_prefix('*') {
+            if !suffix.contains('*') {
+                return value.ends_with(suffix);
+            }
+        } else if let Some(prefix) = pattern.strip_suffix('*') {
+            if !prefix.contains('*') {
+                return value.starts_with(prefix);
+            }
+        } else if !pattern.contains('*') {
+            return value == pattern;
+        }
+    }
     let regex = format!(
         "^{}$",
         regex::escape(&pattern)

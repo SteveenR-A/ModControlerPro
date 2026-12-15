@@ -34,7 +34,7 @@ impl ModControlerApp {
             .map(|g| g.categories.clone())
             .unwrap_or_default();
 
-        let total_mods = self.all_mods().len();
+        let total_mods = self.total_mods_count();
         let hide_empty = self.hide_empty_categories;
         let active_theme_id = self.theme_id.clone();
         let app_entity = cx.entity().clone();

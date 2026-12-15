@@ -304,8 +304,40 @@ fn is_split_part_name(name: &str) -> bool {
     re.is_match(name)
 }
 
+fn is_customizer_skin_component(comp: &ModComponent) -> bool {
+    let has_dll = comp
+        .files
+        .iter()
+        .any(|f| f.to_ascii_lowercase().ends_with(".dll"));
+    if has_dll {
+        return false;
+    }
+    let has_active = comp.files.iter().any(|f| {
+        Path::new(f)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("active.txt"))
+    });
+    let has_png = comp
+        .files
+        .iter()
+        .any(|f| f.to_ascii_lowercase().ends_with(".png"));
+    has_active && has_png
+}
+
+fn is_dll_plugin_component(comp: &ModComponent) -> bool {
+    comp.files
+        .iter()
+        .any(|f| f.to_ascii_lowercase().ends_with(".dll"))
+}
+
 pub fn components_conflict(a: &ModComponent, b: &ModComponent) -> bool {
     if !a.category.eq_ignore_ascii_case(&b.category) {
+        return false;
+    }
+    if (is_customizer_skin_component(a) && is_dll_plugin_component(b))
+        || (is_customizer_skin_component(b) && is_dll_plugin_component(a))
+    {
         return false;
     }
     if is_primary_nexus_component(a)
@@ -5880,6 +5912,38 @@ mod tests {
             nexus_category: Some("MAIN".into()),
         };
         assert!(!components_conflict(&part1, &part2));
+
+        // Companion skin + DLL plugin (e.g. CuteHornet + CustomizerT2D) stay non-conflicting
+        // even when both are tagged MAIN and share legacy category "Mods".
+        let skin_comp = ModComponent {
+            id: "nx_3102".into(),
+            name: "CuteHornet".into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_3102/active.txt".into(),
+                "nx_3102/CuteHornet/atlas0.png".into(),
+            ],
+            is_active: false,
+            preview_image: None,
+            source_subdir: Some("nx_3102".into()),
+            nexus_file_id: Some(3102),
+            nexus_version: Some("11".into()),
+            nexus_category: Some("MAIN".into()),
+        };
+        let dll_comp = ModComponent {
+            id: "nx_3078".into(),
+            name: "CustomizerT2D".into(),
+            category: "Mods".into(),
+            files: vec!["nx_3078/CustomizerT2D.dll".into()],
+            is_active: false,
+            preview_image: None,
+            source_subdir: Some("nx_3078".into()),
+            nexus_file_id: Some(3078),
+            nexus_version: Some("10".into()),
+            nexus_category: Some("MAIN".into()),
+        };
+        assert!(!components_conflict(&skin_comp, &dll_comp));
+        assert!(!components_conflict(&dll_comp, &skin_comp));
     }
 
     #[test]

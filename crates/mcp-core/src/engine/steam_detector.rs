@@ -184,7 +184,10 @@ impl SteamDetector {
     // Tokenize KeyValues, preserving spaces, escaped quotes and Unix separators.
     // Only pairs at the relevant depth count, so nested depot names cannot override a game.
     fn vdf_pairs(content: &str) -> Vec<(usize, String, String)> {
-        let token = regex::Regex::new(r#"(?m)//[^\n]*|"(?:\\.|[^"\\])*"|[{}]"#).unwrap();
+        static VDF_TOKEN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let token = VDF_TOKEN_RE.get_or_init(|| {
+            regex::Regex::new(r#"(?m)//[^\n]*|"(?:\\.|[^"\\])*"|[{}]"#).unwrap()
+        });
         let mut pairs = Vec::new();
         let mut depth = 0usize;
         let mut key = None;

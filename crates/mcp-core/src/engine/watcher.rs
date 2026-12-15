@@ -25,10 +25,17 @@ pub enum WatcherEvent {
 enum Message {
     Paths(Vec<PathBuf>),
     Event(notify::Result<Event>),
+    Shutdown,
 }
 pub struct ModWatcher {
     sender: Sender<Message>,
     status: Arc<Mutex<WatcherStatus>>,
+}
+
+impl Drop for ModWatcher {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Message::Shutdown);
+    }
 }
 
 impl ModWatcher {
@@ -140,6 +147,7 @@ impl ModWatcher {
                             on_event(WatcherEvent::Status(status.clone()));
                         }
                     }
+                    Ok(Message::Shutdown) => break,
                     Ok(_) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         pending = None;

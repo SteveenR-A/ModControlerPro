@@ -7,8 +7,13 @@ use image::imageops::FilterType;
 use image::RgbaImage;
 use smallvec::smallvec;
 
-pub const MAX_CACHED_IMAGES: usize = 160;
-pub const MAX_NEXUS_CACHED_IMAGES: usize = 120;
+pub const MAX_CACHED_IMAGES: usize = 96;
+pub const MAX_NEXUS_CACHED_IMAGES: usize = 72;
+/// Keep decoded UI images <= 768px so every texture packs into GPUI's shared 1024x1024
+/// WgpuAtlas instead of allocating dedicated oversized Vulkan textures (e.g. 2048x2048 = 16 MB).
+pub const MAX_DECODED_PREVIEW_DIM: u32 = 768;
+/// Blurred background headers only need low-res pixels before applying Gaussian blur.
+pub const MAX_BLUR_SOURCE_DIM: u32 = 320;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Default)]
 pub enum ImageCacheBucket {
@@ -230,14 +235,25 @@ fn decode_image_variant_blocking(
     let mut dyn_img = mcp_core::engine::images::decode_file(path).map_err(|e| e.to_string())?;
 
     if let Some(sigma) = blur_sigma {
-        if dyn_img.width() > 640 {
-            let target_h = ((dyn_img.height() as f32) * (640.0 / dyn_img.width() as f32))
-                .round()
-                .max(1.0) as u32;
-            dyn_img = dyn_img.resize(640, target_h, FilterType::Triangle);
-        }
-        let blurred = image::imageops::blur(&dyn_img.to_rgba8(), sigma.max(1.0));
+        let orig_w = dyn_img.width();
+        let effective_sigma = if orig_w > MAX_BLUR_SOURCE_DIM {
+            let scale = MAX_BLUR_SOURCE_DIM as f32 / orig_w as f32;
+            let target_h = ((dyn_img.height() as f32) * scale).round().max(1.0) as u32;
+            dyn_img = dyn_img.resize(MAX_BLUR_SOURCE_DIM, target_h, FilterType::Triangle);
+            (sigma * scale * 2.0).clamp(1.0, 10.0)
+        } else {
+            sigma.clamp(1.0, 10.0)
+        };
+        let blurred = image::imageops::blur(&dyn_img.to_rgba8(), effective_sigma);
         dyn_img = image::DynamicImage::ImageRgba8(blurred);
+    } else if dyn_img.width() > MAX_DECODED_PREVIEW_DIM
+        || dyn_img.height() > MAX_DECODED_PREVIEW_DIM
+    {
+        dyn_img = dyn_img.resize(
+            MAX_DECODED_PREVIEW_DIM,
+            MAX_DECODED_PREVIEW_DIM,
+            FilterType::Triangle,
+        );
     }
 
     let mut rgba: RgbaImage = dyn_img.into_rgba8();
@@ -338,5 +354,21 @@ mod tests {
         assert!(cache.get("game_cover.png", 0).is_some());
         assert!(cache.get("mod1.png", 0).is_some());
         assert!(cache.get("mod2.png", 0).is_some());
+    }
+
+    #[test]
+    fn decode_local_image_downscales_oversized_textures_to_fit_gpu_atlas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let big_path = dir.path().join("huge.png");
+        let big: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(1600, 1200, Rgba([40, 80, 120, 255]));
+        big.save(&big_path).expect("save huge png");
+
+        let decoded = decode_local_image_blocking(&big_path).expect("decode huge");
+        let sz = decoded.size(0);
+        assert!(sz.width.0 <= MAX_DECODED_PREVIEW_DIM as i32);
+        assert!(sz.height.0 <= MAX_DECODED_PREVIEW_DIM as i32);
+        assert_eq!(sz.width.0, MAX_DECODED_PREVIEW_DIM as i32);
+        assert_eq!(sz.height.0, 576);
     }
 }

@@ -268,13 +268,18 @@ impl GameStateManager {
     }
 
     fn is_process_running(process_names: &[String]) -> bool {
+        if process_names.is_empty() {
+            return false;
+        }
         let mut sys = System::new();
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            sysinfo::ProcessRefreshKind::new(),
+        );
 
         for p_name in process_names {
-            let target = p_name.to_lowercase();
             for process in sys.processes().values() {
-                if process.name().to_string_lossy().to_lowercase() == target {
+                if process.name().to_string_lossy().eq_ignore_ascii_case(p_name) {
                     return true;
                 }
             }

@@ -141,6 +141,16 @@ impl GameCatalog {
             }
             Err(error) => return Err(error.into()),
         };
+        if let Ok(mut cat) = serde_json::from_str::<Self>(&content) {
+            for mods in cat.categories.values_mut() {
+                for item in mods.values_mut() {
+                    if item.preview_image.is_none() && !item.preview_hidden {
+                        item.preview_image = Self::detect_preview_image(Path::new(&item.path));
+                    }
+                }
+            }
+            return Ok(cat);
+        }
         let value: serde_json::Value = serde_json::from_str(&content)?;
         if value.get("categories").is_some() {
             let mut cat: Self = serde_json::from_value(value)?;
@@ -400,7 +410,7 @@ impl GameCatalog {
                         .unwrap_or(0);
                 }
                 item.is_orphaned = !item.has_library_files(&p);
-                if !item.is_orphaned {
+                if !item.is_orphaned && item.size_bytes == 0 {
                     let calculated = Self::calculate_dir_size(&p);
                     if calculated > 0 {
                         item.size_bytes = calculated;

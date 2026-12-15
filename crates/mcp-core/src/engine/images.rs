@@ -122,13 +122,46 @@ pub fn data_url(path: &Path) -> Result<String, AppError> {
     ))
 }
 
+/// Fast header-only check that a cached image file exists, is within bounds,
+/// and has a supported format + valid dimensions without decoding pixels or re-encoding.
+pub fn is_valid_image_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES {
+        return false;
+    }
+    let Ok(reader) = ImageReader::open(path) else {
+        return false;
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return false;
+    };
+    if !matches!(
+        reader.format(),
+        Some(
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::WebP
+                | ImageFormat::Gif
+                | ImageFormat::Bmp
+        )
+    ) {
+        return false;
+    }
+    matches!(
+        reader.into_dimensions(),
+        Ok((w, h)) if w > 0 && h > 0 && w <= MAX_DIMENSION && h <= MAX_DIMENSION
+    )
+}
+
 /// Cache a validated PNG, migrating the old extension-only JPEG cache when possible.
 pub fn cache_steam_cover(
     library: &Path,
     app_id: u64,
 ) -> Result<Option<std::path::PathBuf>, AppError> {
     let target = library.join("cover.png");
-    if target.is_file() && read(&target).is_ok() {
+    if is_valid_image_file(&target) {
         return Ok(Some(target));
     }
     let mut candidates = vec![library.join("cover.jpg")];
@@ -622,7 +655,7 @@ pub fn cache_game_images_from_steam(
     allow_download: bool,
 ) -> CachedGameImages {
     let existing = cached_game_images(app_data_root, game_id);
-    if existing.icon.is_some() && existing.capsule.is_some() && existing.cover.is_some() {
+    if (existing.icon.is_some() || existing.capsule.is_some()) && existing.cover.is_some() {
         return existing;
     }
     let Ok(dir) = game_cache_dir(app_data_root, game_id) else {

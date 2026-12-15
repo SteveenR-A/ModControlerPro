@@ -117,14 +117,24 @@ fn main() {
 
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_name("mcp-tokio")
             .enable_all()
             .build()
             .expect("No se pudo iniciar el runtime Tokio"),
     );
 
-    mcp_gpui::views::app::run_app(core, runtime, initial_nxm);
+    mcp_gpui::views::app::run_app(Arc::clone(&core), Arc::clone(&runtime), initial_nxm);
 
     if let Some(path) = lock_path {
         let _ = fs::remove_file(path);
+    }
+
+    // Release AppCore (and ModWatcher) promptly and shut down Tokio with a bounded
+    // timeout so in-flight HTTP/blocking tasks never stall application exit.
+    drop(core);
+    if let Ok(rt) = Arc::try_unwrap(runtime) {
+        rt.shutdown_timeout(Duration::from_millis(50));
     }
 }

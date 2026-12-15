@@ -248,6 +248,16 @@ pub enum CatalogLoadStatus {
 }
 
 pub fn mod_key(category: &str, name: &str) -> String {
+    let needs_escape = |s: &str| s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\');
+    if !needs_escape(category) && !needs_escape(name) {
+        let mut out = String::with_capacity(category.len() + name.len() + 7);
+        out.push_str("[\"");
+        out.push_str(category);
+        out.push_str("\",\"");
+        out.push_str(name);
+        out.push_str("\"]");
+        return out;
+    }
     serde_json::to_string(&(category, name)).unwrap_or_else(|_| format!("{category}\0{name}"))
 }
 
@@ -647,6 +657,16 @@ mod tests {
     #[test]
     fn selection_keys_cannot_collide_when_names_contain_separators() {
         assert_ne!(mod_key("A:B", "C"), mod_key("A", "B:C"));
+        for (cat, name) in [
+            ("2B", "Simple Mod"),
+            ("Mods", "With \"Quotes\" and \\Slash"),
+            ("Paks", "Line\nBreak"),
+        ] {
+            assert_eq!(
+                mod_key(cat, name),
+                serde_json::to_string(&(cat, name)).unwrap()
+            );
+        }
     }
 
     #[test]

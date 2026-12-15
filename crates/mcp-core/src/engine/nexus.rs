@@ -2015,30 +2015,28 @@ fn is_branding_image(url: &str) -> bool {
 
 /// Elimina enlaces de apoyo/redes que envuelven imágenes de marca (Ko-fi, Patreon…).
 fn strip_support_links(raw: &str) -> String {
-    let mut cleaned = raw.to_string();
-    if let Ok(re_bb) = regex::Regex::new(r#"(?is)\[url=([^\]\s]+)\](.*?)\[/url\]"#) {
-        cleaned = re_bb
-            .replace_all(&cleaned, |caps: &regex::Captures| {
-                if is_support_or_social_url(&caps[1]) {
-                    String::new()
-                } else {
-                    caps[0].to_string()
-                }
-            })
-            .into_owned();
-    }
-    if let Ok(re_html) = regex::Regex::new(r#"(?is)<a\s[^>]*href=['"]([^'"]+)['"][^>]*>.*?</a>"#) {
-        cleaned = re_html
-            .replace_all(&cleaned, |caps: &regex::Captures| {
-                if is_support_or_social_url(&caps[1]) {
-                    String::new()
-                } else {
-                    caps[0].to_string()
-                }
-            })
-            .into_owned();
-    }
-    cleaned
+    use std::sync::OnceLock;
+    static RE_BB: OnceLock<Regex> = OnceLock::new();
+    static RE_HTML: OnceLock<Regex> = OnceLock::new();
+    let re_bb = RE_BB.get_or_init(|| Regex::new(r#"(?is)\[url=([^\]\s]+)\](.*?)\[/url\]"#).unwrap());
+    let re_html = RE_HTML
+        .get_or_init(|| Regex::new(r#"(?is)<a\s[^>]*href=['"]([^'"]+)['"][^>]*>.*?</a>"#).unwrap());
+    let cleaned = re_bb.replace_all(raw, |caps: &regex::Captures| {
+        if is_support_or_social_url(&caps[1]) {
+            String::new()
+        } else {
+            caps[0].to_string()
+        }
+    });
+    re_html
+        .replace_all(&cleaned, |caps: &regex::Captures| {
+            if is_support_or_social_url(&caps[1]) {
+                String::new()
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned()
 }
 
 fn extract_gallery_urls(
@@ -2046,6 +2044,9 @@ fn extract_gallery_urls(
     thumbnail_large_url: Option<&str>,
     raw_description: &str,
 ) -> Vec<String> {
+    use std::sync::OnceLock;
+    static RE_BB_IMG: OnceLock<Regex> = OnceLock::new();
+    static RE_HTML_IMG: OnceLock<Regex> = OnceLock::new();
     let mut urls = Vec::new();
     if let Some(pic) = picture_url {
         push_unique_http_url(&mut urls, pic);
@@ -2054,23 +2055,22 @@ fn extract_gallery_urls(
     }
 
     let description = strip_support_links(raw_description);
-    if let Ok(re_bb) = regex::Regex::new(r#"(?is)\[img\](https?://[^\s\[]+)\[/img\]"#) {
-        for cap in re_bb.captures_iter(&description) {
-            if let Some(m) = cap.get(1) {
-                let candidate = m.as_str();
-                if !is_branding_image(candidate) {
-                    push_unique_http_url(&mut urls, candidate);
-                }
+    let re_bb = RE_BB_IMG.get_or_init(|| Regex::new(r#"(?is)\[img\](https?://[^\s\[]+)\[/img\]"#).unwrap());
+    for cap in re_bb.captures_iter(&description) {
+        if let Some(m) = cap.get(1) {
+            let candidate = m.as_str();
+            if !is_branding_image(candidate) {
+                push_unique_http_url(&mut urls, candidate);
             }
         }
     }
-    if let Ok(re_html) = regex::Regex::new(r#"(?is)<img[^>]+src=['"](https?://[^'"]+)['"]"#) {
-        for cap in re_html.captures_iter(&description) {
-            if let Some(m) = cap.get(1) {
-                let candidate = m.as_str();
-                if !is_branding_image(candidate) {
-                    push_unique_http_url(&mut urls, candidate);
-                }
+    let re_html = RE_HTML_IMG
+        .get_or_init(|| Regex::new(r#"(?is)<img[^>]+src=['"](https?://[^'"]+)['"]"#).unwrap());
+    for cap in re_html.captures_iter(&description) {
+        if let Some(m) = cap.get(1) {
+            let candidate = m.as_str();
+            if !is_branding_image(candidate) {
+                push_unique_http_url(&mut urls, candidate);
             }
         }
     }
@@ -2331,28 +2331,31 @@ pub fn sanitize_bbcode_to_text(raw: &str) -> String {
         .replace("&#47;", "/")
         .replace("&nbsp;", " ");
 
-    if let Ok(re_url) = Regex::new(r#"(?is)\[url=([^\]]+)\](.*?)\[/url\]"#) {
-        s = re_url
-            .replace_all(&s, |caps: &regex::Captures| {
-                let href = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-                let label = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
-                if label.is_empty() || label.eq_ignore_ascii_case(href) {
-                    href.to_string()
-                } else {
-                    format!("{label} ({href})")
-                }
-            })
-            .to_string();
-    }
-    if let Ok(re_html) = Regex::new(r"<[^>]+>") {
-        s = re_html.replace_all(&s, "").to_string();
-    }
-    if let Ok(re_bb) = Regex::new(r"\[/?[a-zA-Z0-9*=_#:;/.\-?%&+@!~]+\]") {
-        s = re_bb.replace_all(&s, "").to_string();
-    }
-    if let Ok(re_lines) = Regex::new(r"\n{3,}") {
-        s = re_lines.replace_all(&s, "\n\n").to_string();
-    }
+    use std::sync::OnceLock;
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_HTML: OnceLock<Regex> = OnceLock::new();
+    static RE_BB: OnceLock<Regex> = OnceLock::new();
+    static RE_LINES: OnceLock<Regex> = OnceLock::new();
+
+    let re_url = RE_URL.get_or_init(|| Regex::new(r#"(?is)\[url=([^\]]+)\](.*?)\[/url\]"#).unwrap());
+    let re_html = RE_HTML.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
+    let re_bb = RE_BB.get_or_init(|| Regex::new(r"\[/?[a-zA-Z0-9*=_#:;/.\-?%&+@!~]+\]").unwrap());
+    let re_lines = RE_LINES.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
+
+    s = re_url
+        .replace_all(&s, |caps: &regex::Captures| {
+            let href = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let label = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            if label.is_empty() || label.eq_ignore_ascii_case(href) {
+                href.to_string()
+            } else {
+                format!("{label} ({href})")
+            }
+        })
+        .into_owned();
+    s = re_html.replace_all(&s, "").into_owned();
+    s = re_bb.replace_all(&s, "").into_owned();
+    s = re_lines.replace_all(&s, "\n\n").into_owned();
     s.trim().to_string()
 }
 
@@ -2443,11 +2446,12 @@ pub fn is_nxm_protocol_registered() -> bool {
 }
 
 pub fn extract_nexus_mod_id_from_filename(filename: &str) -> Option<u64> {
+    static RE_MOD_ID: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let stem = Path::new(filename)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(filename);
-    let re = Regex::new(r"-(\d{1,9})-\d+(?:-\d+)*$").ok()?;
+    let re = RE_MOD_ID.get_or_init(|| Regex::new(r"-(\d{1,9})-\d+(?:-\d+)*$").unwrap());
     re.captures(stem)
         .and_then(|caps| caps.get(1))
         .and_then(|m| m.as_str().parse::<u64>().ok())

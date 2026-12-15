@@ -981,7 +981,7 @@ impl ModControlerApp {
                     app.nexus_installing_file_id = None;
                 }
                 app.active_operation = None;
-                app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
+                app.refresh_nexus_cache_size(cx);
                 match res {
                     Ok(outcome) => {
                         if let Some(task) = app.downloads.iter_mut().find(|d| d.id == task_id) {
@@ -1093,7 +1093,7 @@ impl ModControlerApp {
 
             let _ = this.update_in(cx, |app, window, cx| {
                 app.active_operation = None;
-                app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
+                app.refresh_nexus_cache_size(cx);
                 match res {
                     Ok(outcome) => {
                         if let Some(task) = app.downloads.iter_mut().find(|d| d.id == task_id) {

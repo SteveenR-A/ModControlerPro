@@ -131,6 +131,12 @@ fn profile_has_cataloged_mods(base_data_dir: &Path, profile_id: &str) -> bool {
         .join("library")
         .join(profile_id)
         .join("catalog.json");
+    let Ok(bytes) = std::fs::read(&catalog_path) else {
+        return false;
+    };
+    if let Ok(cat) = serde_json::from_slice::<super::catalog::GameCatalog>(&bytes) {
+        return cat.categories.values().any(|mods| !mods.is_empty());
+    }
     super::catalog::GameCatalog::load_or_create(&catalog_path)
         .map(|cat| cat.categories.values().any(|mods| !mods.is_empty()))
         .unwrap_or(false)
@@ -399,7 +405,7 @@ pub fn load_profiles_with_detected(
                             s.contains("fastly")
                                 || (!s.starts_with("http")
                                     && !s.starts_with("data:")
-                                    && super::images::read(Path::new(s)).is_err())
+                                    && !super::images::is_valid_image_file(Path::new(s)))
                         })
                         .unwrap_or(false)
                 {

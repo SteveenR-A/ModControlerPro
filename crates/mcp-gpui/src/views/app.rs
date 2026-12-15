@@ -370,7 +370,7 @@ impl ModControlerApp {
 
         let ui_scale = mcp_core::services::sanitize_ui_scale(settings.ui_scale);
         let reduce_motion = settings.reduce_motion;
-        let nexus_cache_bytes = core.nexus_cache_size_bytes_sync();
+        let nexus_cache_bytes = 0u64;
         let cover_fit_mode = mcp_core::services::sanitize_cover_fit_mode(&settings.cover_fit_mode);
         cx.set_reduce_motion(reduce_motion);
         let mut app = Self {
@@ -516,7 +516,6 @@ impl ModControlerApp {
         };
 
         app.start_watcher_listener(window, cx);
-        app.resolve_all_game_images(window, cx);
         if active_game_id.is_some() {
             app.refresh_active_game(window, cx);
         }
@@ -537,10 +536,17 @@ impl ModControlerApp {
         let op_progress_ref = self.op_progress.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            let mut idle_ticks: u8 = 0;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
+                let poll_interval = if idle_ticks >= 5 {
+                    Duration::from_millis(600)
+                } else {
+                    Duration::from_millis(200)
+                };
+                cx.background_executor().timer(poll_interval).await;
+                if this.upgrade().is_none() {
+                    break;
+                }
                 let mut latest_status = None;
                 let mut game_changed = false;
                 if watcher_started {
@@ -563,27 +569,25 @@ impl ModControlerApp {
                     .lock()
                     .ok()
                     .and_then(|mut o| o.take());
-                let pending_nxms: Vec<String> = {
+                let pending_nxms: Vec<String> = if nxm_pending_path.is_file() {
                     let nxm_path = nxm_pending_path.clone();
                     cx.background_executor()
                         .spawn(async move {
-                            if nxm_path.is_file() {
-                                let content = std::fs::read_to_string(&nxm_path).ok();
-                                let _ = std::fs::remove_file(&nxm_path);
-                                content
-                                    .map(|s| {
-                                        s.lines()
-                                            .map(str::trim)
-                                            .filter(|l| !l.is_empty())
-                                            .map(ToString::to_string)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            }
+                            let content = std::fs::read_to_string(&nxm_path).ok();
+                            let _ = std::fs::remove_file(&nxm_path);
+                            content
+                                .map(|s| {
+                                    s.lines()
+                                        .map(str::trim)
+                                        .filter(|l| !l.is_empty())
+                                        .map(ToString::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
                         })
                         .await
+                } else {
+                    Vec::new()
                 };
 
                 if latest_status.is_none()
@@ -592,8 +596,10 @@ impl ModControlerApp {
                     && pending_dl.is_empty()
                     && pending_op.is_none()
                 {
+                    idle_ticks = idle_ticks.saturating_add(1);
                     continue;
                 }
+                idle_ticks = 0;
                 let updated = this.update_in(cx, |app, window, cx| {
                     let mut should_notify = false;
                     if let Some(st) = latest_status {
@@ -645,6 +651,13 @@ impl ModControlerApp {
     pub fn active_game(&self) -> Option<&GameProfile> {
         let id = self.active_game_id.as_deref()?;
         self.games.iter().find(|g| g.id == id)
+    }
+
+    pub fn total_mods_count(&self) -> usize {
+        self.catalog
+            .as_ref()
+            .map(|c| c.categories.values().map(HashMap::len).sum())
+            .unwrap_or(0)
     }
 
     pub fn all_mods(&self) -> Vec<ModItem> {
@@ -735,8 +748,20 @@ impl ModControlerApp {
     }
 
     pub fn refresh_nexus_cache_size(&mut self, cx: &mut Context<Self>) {
-        self.nexus_cache_bytes = self.core.nexus_cache_size_bytes_sync();
-        cx.notify();
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let bytes = cx
+                .background_executor()
+                .spawn(async move { core.nexus_cache_size_bytes_sync() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.nexus_cache_bytes != bytes {
+                    app.nexus_cache_bytes = bytes;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn clear_nexus_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -751,7 +776,8 @@ impl ModControlerApp {
                     Ok((files, bytes)) => {
                         app.nexus_thumb_paths.clear();
                         app.nexus_gallery_paths.clear();
-                        app.nexus_cache_bytes = app.core.nexus_cache_size_bytes_sync();
+                        app.nexus_cache_bytes = 0;
+                        app.refresh_nexus_cache_size(cx);
                         let mb = bytes as f64 / (1024.0 * 1024.0);
                         app.notify_user(
                             "success",
@@ -852,17 +878,23 @@ impl ModControlerApp {
         &mut self,
         info: &GameImagesInfo,
         rev: u64,
+        include_blur: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some(ref icon) = info.icon_path {
             self.ensure_pinned_image_loaded(icon, rev, cx);
-        }
-        if let Some(ref capsule) = info.capsule_path {
+        } else if let Some(ref capsule) = info.capsule_path {
             self.ensure_pinned_image_loaded(capsule, rev, cx);
         }
-        if let Some(ref cover) = info.cover_path {
-            self.ensure_pinned_image_loaded(cover, rev, cx);
-            self.ensure_pinned_blurred_image_loaded(cover, rev, cx);
+        if include_blur {
+            if let Some(ref cover) = info.cover_path {
+                self.ensure_pinned_image_loaded(cover, rev, cx);
+                self.ensure_pinned_blurred_image_loaded(cover, rev, cx);
+            }
+        } else if info.icon_path.is_none() && info.capsule_path.is_none() {
+            if let Some(ref cover) = info.cover_path {
+                self.ensure_pinned_image_loaded(cover, rev, cx);
+            }
         }
     }
 
@@ -870,6 +902,7 @@ impl ModControlerApp {
         let game_ids: Vec<(String, bool)> = self
             .games
             .iter()
+            .filter(|g| !self.game_images.contains_key(&g.id))
             .map(|g| {
                 let is_active = self.active_game_id.as_deref() == Some(&g.id);
                 let allow_dl = is_active && self.attempted_game_downloads.insert(g.id.clone());
@@ -896,7 +929,8 @@ impl ModControlerApp {
             let _ = this.update(cx, |app, cx| {
                 for (gid, info) in resolved {
                     let rev = *app.game_image_revisions.get(&gid).unwrap_or(&0);
-                    app.preload_game_images_info(&info, rev, cx);
+                    let is_active = app.active_game_id.as_deref() == Some(gid.as_str());
+                    app.preload_game_images_info(&info, rev, is_active, cx);
                     app.game_images.insert(gid, info);
                 }
                 cx.notify();
@@ -925,7 +959,8 @@ impl ModControlerApp {
             if let Ok((gid, info)) = res {
                 let _ = this.update(cx, |app, cx| {
                     let rev = *app.game_image_revisions.get(&gid).unwrap_or(&0);
-                    app.preload_game_images_info(&info, rev, cx);
+                    let is_active = app.active_game_id.as_deref() == Some(gid.as_str());
+                    app.preload_game_images_info(&info, rev, is_active, cx);
                     app.game_images.insert(gid, info);
                     cx.notify();
                 });
@@ -1006,7 +1041,7 @@ impl ModControlerApp {
                         .unwrap_or(0)
                         .saturating_add(1);
                     app.game_image_revisions.insert(gid.clone(), next_rev);
-                    app.preload_game_images_info(&info, next_rev, cx);
+                    app.preload_game_images_info(&info, next_rev, app.active_game_id.as_deref() == Some(gid.as_str()), cx);
                     app.game_images.insert(gid, info);
                     app.notify_user("success", "Portada personalizada guardada.", window, cx);
                 }
@@ -1039,7 +1074,7 @@ impl ModControlerApp {
                         .unwrap_or(0)
                         .saturating_add(1);
                     app.game_image_revisions.insert(gid.clone(), next_rev);
-                    app.preload_game_images_info(&info, next_rev, cx);
+                    app.preload_game_images_info(&info, next_rev, app.active_game_id.as_deref() == Some(gid.as_str()), cx);
                     app.game_images.insert(gid, info);
                     app.notify_user("success", "Portada personalizada aplicada al juego.", window, cx);
                 }
@@ -1071,7 +1106,7 @@ impl ModControlerApp {
                         .unwrap_or(0)
                         .saturating_add(1);
                     app.game_image_revisions.insert(gid.clone(), next_rev);
-                    app.preload_game_images_info(&info, next_rev, cx);
+                    app.preload_game_images_info(&info, next_rev, app.active_game_id.as_deref() == Some(gid.as_str()), cx);
                     app.game_images.insert(gid, info);
                     app.notify_user("info", "Portada personalizada eliminada.", window, cx);
                 }
@@ -1740,6 +1775,7 @@ impl ModControlerApp {
         self.game_selector_state.active_tab = GameSelectorTab::MyGames;
         self.game_selector_state.last_import_notice = None;
         self.active_overlay = Some(ActiveOverlay::GameSelector);
+        self.resolve_all_game_images(window, cx);
         if self.game_selector_state.steam_games.is_empty()
             && !self.game_selector_state.steam_scanning
         {

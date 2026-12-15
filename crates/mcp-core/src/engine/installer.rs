@@ -179,8 +179,14 @@ impl ModInstaller {
         })
     }
     pub fn ensure_game_not_running(profile: &GameProfile) -> Result<(), AppError> {
+        if profile.process_names.is_empty() {
+            return Ok(());
+        }
         let mut sys = System::new();
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            sysinfo::ProcessRefreshKind::new(),
+        );
         if sys.processes().values().any(|p| {
             profile
                 .process_names
@@ -810,7 +816,15 @@ impl ModInstaller {
             .as_ref()
             .filter(|r| !r.install_rules.is_empty() && r.is_supported_schema());
 
-        let mut candidates = Vec::new();
+        struct PlanCandidate {
+            deploy_rel: String,
+            name: String,
+            category: String,
+            cat: super::profiles::GameCategory,
+            source: PathBuf,
+        }
+
+        let mut grouped: BTreeMap<Option<String>, Vec<PlanCandidate>> = BTreeMap::new();
         for (relative, source) in source_map {
             let name = source.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let rel_norm = relative.replace('\\', "/");
@@ -842,6 +856,7 @@ impl ModInstaller {
             if component.is_some_and(|c| !c.is_active) {
                 continue;
             }
+            let scope_key = component.map(|c| c.id.clone());
             let deploy_rel = component
                 .map(|c| c.deploy_relative_path(&rel_norm).to_string())
                 .unwrap_or(rel_norm);
@@ -854,186 +869,205 @@ impl ModInstaller {
                 .iter()
                 .find(|c| c.id == category)
                 .ok_or_else(|| AppError::Custom(format!("Categoría inválida: {category}")))?;
-            candidates.push((deploy_rel, name, category, cat.clone(), source));
+            grouped.entry(scope_key).or_default().push(PlanCandidate {
+                deploy_rel,
+                name,
+                category,
+                cat: cat.clone(),
+                source,
+            });
         }
 
-        let archive_entries: Vec<(String, String)> = candidates
-            .iter()
-            .map(|(rel, name, _, _, _)| (rel.clone(), name.clone()))
-            .collect();
-
         let is_unity = matches!(profile.engine, super::profiles::GameEngineKind::Unity);
-        let unity_is_bepinex_framework = is_unity
-            && (item.category == "BepInEx"
-                || candidates.iter().any(|(rel, name, _, _, _)| {
-                    Self::is_bepinex_framework_file_name(name)
-                        || rel.to_ascii_lowercase().contains("bepinex/core/")
-                }));
-        let unity_is_customizer_skin = is_unity
-            && !unity_is_bepinex_framework
-            && (item.category == "Skins"
-                || (!candidates
-                    .iter()
-                    .any(|(_, name, _, _, _)| name.to_ascii_lowercase().ends_with(".dll"))
-                    && candidates
-                        .iter()
-                        .any(|(_, name, _, _, _)| name.eq_ignore_ascii_case("active.txt"))
-                    && candidates
-                        .iter()
-                        .any(|(_, name, _, _, _)| name.to_ascii_lowercase().ends_with(".png"))));
         let unity_skins_target = profile
             .categories
             .iter()
             .find(|c| c.id == "Skins")
             .map(|c| c.target_dir.trim_matches('/').to_string());
-        let skin_pack_name = if unity_is_customizer_skin {
-            let mut top_dirs: HashSet<String> = HashSet::new();
-            for (deploy_rel, _, _, _, _) in &candidates {
-                let norm = deploy_rel.replace('\\', "/");
-                let trimmed = norm.trim_start_matches('/');
-                if let Some((first, _)) = trimmed.split_once('/') {
-                    let low = first.to_ascii_lowercase();
-                    if !first.is_empty()
-                        && !matches!(
-                            low.as_str(),
-                            "customizer" | "mods" | "texture2d" | "hollow knight silksong_data"
-                        )
-                    {
-                        top_dirs.insert(first.to_string());
+
+        for candidates in grouped.into_values() {
+            let archive_entries: Vec<(String, String)> = candidates
+                .iter()
+                .map(|c| (c.deploy_rel.clone(), c.name.clone()))
+                .collect();
+            let scope_category = candidates
+                .first()
+                .map(|c| c.category.as_str())
+                .unwrap_or(&item.category);
+            let unity_is_bepinex_framework = is_unity
+                && (scope_category == "BepInEx"
+                    || candidates.iter().any(|c| {
+                        Self::is_bepinex_framework_file_name(&c.name)
+                            || c.deploy_rel.to_ascii_lowercase().contains("bepinex/core/")
+                    }));
+            let unity_is_customizer_skin = is_unity
+                && !unity_is_bepinex_framework
+                && (scope_category == "Skins"
+                    || (!candidates
+                        .iter()
+                        .any(|c| c.name.to_ascii_lowercase().ends_with(".dll"))
+                        && candidates
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case("active.txt"))
+                        && candidates
+                            .iter()
+                            .any(|c| c.name.to_ascii_lowercase().ends_with(".png"))));
+            let skin_pack_name = if unity_is_customizer_skin {
+                let mut top_dirs: HashSet<String> = HashSet::new();
+                for cand in &candidates {
+                    let norm = cand.deploy_rel.replace('\\', "/");
+                    let trimmed = norm.trim_start_matches('/');
+                    if let Some((first, _)) = trimmed.split_once('/') {
+                        let low = first.to_ascii_lowercase();
+                        if !first.is_empty()
+                            && !matches!(
+                                low.as_str(),
+                                "customizer" | "mods" | "texture2d" | "hollow knight silksong_data"
+                            )
+                        {
+                            top_dirs.insert(first.to_string());
+                        }
                     }
                 }
-            }
-            if top_dirs.len() == 1 {
-                top_dirs.into_iter().next().unwrap()
+                if top_dirs.len() == 1 {
+                    top_dirs.into_iter().next().unwrap()
+                } else {
+                    Self::sanitize_single_dir_name(&item.name)
+                }
             } else {
-                Self::sanitize_single_dir_name(&item.name)
-            }
-        } else {
-            String::new()
-        };
+                String::new()
+            };
 
-        for (deploy_rel, name, category, cat, source) in candidates {
-            let (target, backup_existing, conflict_policy, executable) =
-                if let Some(recipe) = active_recipe {
-                    let Some(resolved) = recipe.resolve_for_mod(
-                        &deploy_rel,
-                        &name,
-                        &item.name,
-                        item.nexus_mod_id,
-                        &cat.target_dir,
-                        &archive_entries,
-                    ) else {
-                        continue;
-                    };
-                    let target_rel = if unity_is_customizer_skin {
-                        let base = unity_skins_target
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
-                        Self::normalize_unity_customizer_skin_target(
-                            base,
-                            &skin_pack_name,
-                            &resolved.target_rel,
+            for PlanCandidate {
+                deploy_rel,
+                name,
+                category,
+                cat,
+                source,
+            } in candidates
+            {
+                let (target, backup_existing, conflict_policy, executable) =
+                    if let Some(recipe) = active_recipe {
+                        let Some(resolved) = recipe.resolve_for_mod(
+                            &deploy_rel,
                             &name,
+                            &item.name,
+                            item.nexus_mod_id,
+                            &cat.target_dir,
+                            &archive_entries,
+                        ) else {
+                            continue;
+                        };
+                        let target_rel = if unity_is_customizer_skin {
+                            let base = unity_skins_target
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
+                            Self::normalize_unity_customizer_skin_target(
+                                base,
+                                &skin_pack_name,
+                                &resolved.target_rel,
+                                &name,
+                            )
+                        } else {
+                            resolved.target_rel
+                        };
+                        (
+                            target_rel,
+                            resolved.backup_existing,
+                            resolved.conflict_policy,
+                            resolved.executable,
                         )
                     } else {
-                        resolved.target_rel
-                    };
-                    (
-                        target_rel,
-                        resolved.backup_existing,
-                        resolved.conflict_policy,
-                        resolved.executable,
-                    )
-                } else {
-                    if matches!(profile.engine, super::profiles::GameEngineKind::Unreal) {
-                        let name_low = name.to_lowercase();
-                        if name_low.ends_with(".png")
-                            || name_low.ends_with(".jpg")
-                            || name_low.ends_with(".jpeg")
-                            || name_low.ends_with(".webp")
-                            || name_low.ends_with(".bmp")
+                        if matches!(profile.engine, super::profiles::GameEngineKind::Unreal) {
+                            let name_low = name.to_lowercase();
+                            if name_low.ends_with(".png")
+                                || name_low.ends_with(".jpg")
+                                || name_low.ends_with(".jpeg")
+                                || name_low.ends_with(".webp")
+                                || name_low.ends_with(".bmp")
+                            {
+                                continue;
+                            }
+                        }
+                        let shader_asset = category == "ReShade"
+                            && deploy_rel.to_lowercase().starts_with("reshade-shaders/");
+                        if !shader_asset
+                            && !cat
+                                .file_patterns
+                                .iter()
+                                .any(|p| glob_matches(p, &deploy_rel) || glob_matches(p, &name))
                         {
                             continue;
                         }
-                    }
-                    let shader_asset = category == "ReShade"
-                        && deploy_rel.to_lowercase().starts_with("reshade-shaders/");
-                    if !shader_asset
-                        && !cat
-                            .file_patterns
-                            .iter()
-                            .any(|p| glob_matches(p, &deploy_rel) || glob_matches(p, &name))
-                    {
-                        continue;
-                    }
-                    let target = if unity_is_bepinex_framework {
-                        match Self::unity_bepinex_framework_target(&deploy_rel, &name) {
-                            Some(t) => t,
-                            None => continue,
-                        }
-                    } else if unity_is_customizer_skin {
-                        if Self::is_unity_package_metadata_file(&name) {
-                            continue;
-                        }
-                        let base = unity_skins_target
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
-                        Self::normalize_unity_customizer_skin_target(
-                            base,
-                            &skin_pack_name,
-                            &deploy_rel,
-                            &name,
-                        )
-                    } else if is_unity {
-                        if Self::is_unity_package_metadata_file(&name) {
-                            continue;
-                        }
-                        let rel_low = deploy_rel.to_ascii_lowercase();
-                        if rel_low.starts_with("bepinex/") {
-                            deploy_rel.clone()
-                        } else {
-                            let base = cat.target_dir.trim_matches('/');
-                            let mod_dir = Self::sanitize_single_dir_name(&item.name);
-                            if base.is_empty() {
-                                format!("{mod_dir}/{deploy_rel}")
-                            } else {
-                                format!("{base}/{mod_dir}/{deploy_rel}")
+                        let target = if unity_is_bepinex_framework {
+                            match Self::unity_bepinex_framework_target(&deploy_rel, &name) {
+                                Some(t) => t,
+                                None => continue,
                             }
-                        }
-                    } else if category == "Texture" {
-                        format!("{}/{}/{}", cat.target_dir, item.name, deploy_rel)
-                    } else if category == "ReShade" && name.to_lowercase().ends_with(".fx") {
-                        format!("{}/reshade-shaders/Shaders/{name}", cat.target_dir)
-                    } else {
-                        format!("{}/{}", cat.target_dir, deploy_rel)
+                        } else if unity_is_customizer_skin {
+                            if Self::is_unity_package_metadata_file(&name) {
+                                continue;
+                            }
+                            let base = unity_skins_target
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Hollow Knight Silksong_Data/Mods/Customizer");
+                            Self::normalize_unity_customizer_skin_target(
+                                base,
+                                &skin_pack_name,
+                                &deploy_rel,
+                                &name,
+                            )
+                        } else if is_unity {
+                            if Self::is_unity_package_metadata_file(&name) {
+                                continue;
+                            }
+                            let rel_low = deploy_rel.to_ascii_lowercase();
+                            if rel_low.starts_with("bepinex/") {
+                                deploy_rel.clone()
+                            } else {
+                                let base = cat.target_dir.trim_matches('/');
+                                let mod_dir = Self::sanitize_single_dir_name(&item.name);
+                                if base.is_empty() {
+                                    format!("{mod_dir}/{deploy_rel}")
+                                } else {
+                                    format!("{base}/{mod_dir}/{deploy_rel}")
+                                }
+                            }
+                        } else if category == "Texture" {
+                            format!("{}/{}/{}", cat.target_dir, item.name, deploy_rel)
+                        } else if category == "ReShade" && name.to_lowercase().ends_with(".fx") {
+                            format!("{}/reshade-shaders/Shaders/{name}", cat.target_dir)
+                        } else {
+                            format!("{}/{}", cat.target_dir, deploy_rel)
+                        };
+                        (target, false, ConflictPolicy::Block, false)
                     };
-                    (target, false, ConflictPolicy::Block, false)
-                };
 
-            let target = target.trim_start_matches('/').replace('\\', "/");
-            relative_path(&target)?;
-            let (_, target) =
-                checked_join_case_insensitive(&profile.get_active_game_dir(), &target)?;
-            if Self::protected(profile, &target) {
-                return Err(AppError::Custom(format!(
-                    "Archivo base protegido: {target}. Este mod requiere una herramienta externa."
-                )));
-            }
-            if plan
-                .insert(
-                    target.clone(),
-                    PlannedFile {
-                        source,
-                        backup_existing,
-                        conflict_policy,
-                        executable,
-                    },
-                )
-                .is_some()
-            {
-                return Err(AppError::Custom(format!("Destino duplicado: {target}")));
+                let target = target.trim_start_matches('/').replace('\\', "/");
+                relative_path(&target)?;
+                let (_, target) =
+                    checked_join_case_insensitive(&profile.get_active_game_dir(), &target)?;
+                if Self::protected(profile, &target) {
+                    return Err(AppError::Custom(format!(
+                        "Archivo base protegido: {target}. Este mod requiere una herramienta externa."
+                    )));
+                }
+                if plan
+                    .insert(
+                        target.clone(),
+                        PlannedFile {
+                            source,
+                            backup_existing,
+                            conflict_policy,
+                            executable,
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(AppError::Custom(format!("Destino duplicado: {target}")));
+                }
             }
         }
         if plan.is_empty() {
@@ -1824,6 +1858,101 @@ mod tests {
             .path()
             .join("Hollow Knight Silksong_Data/Mods/Customizer/preview.png")
             .exists());
+    }
+
+    #[test]
+    fn unity_skin_and_companion_dll_component_deploy_to_separate_targets_together() {
+        use crate::engine::catalog::ModComponent;
+        let data_dir = tempfile::tempdir().unwrap();
+        let game_dir = tempfile::tempdir().unwrap();
+        let mut profile = load_default_profiles(data_dir.path())
+            .into_iter()
+            .find(|p| p.id == "silksong")
+            .unwrap();
+        profile.game_path = game_dir.path().to_string_lossy().into_owned();
+        profile.library_path = data_dir
+            .path()
+            .join("library")
+            .join("silksong")
+            .to_string_lossy()
+            .into_owned();
+        fs::create_dir_all(game_dir.path().join("BepInEx/plugins")).unwrap();
+
+        let mod_name = "Cute Hornet (and CustomizerT2D)";
+        let mod_dir = profile.get_library_dir().join("Mods").join(mod_name);
+        let atlas_dir = mod_dir.join("nx_3102/CuteHornet");
+        let dll_dir = mod_dir.join("nx_3078");
+        fs::create_dir_all(&atlas_dir).unwrap();
+        fs::create_dir_all(&dll_dir).unwrap();
+        fs::write(mod_dir.join("nx_3102/active.txt"), b"").unwrap();
+        fs::write(
+            mod_dir.join("nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png"),
+            b"fake-t2d-png",
+        )
+        .unwrap();
+        fs::write(atlas_dir.join("atlas0.png"), b"fake-atlas-png").unwrap();
+        fs::write(dll_dir.join("CustomizerT2D.dll"), b"fake-dll").unwrap();
+
+        let mut catalog = GameCatalog::default();
+        catalog.add_or_update(ModItem {
+            name: mod_name.into(),
+            category: "Mods".into(),
+            files: vec![
+                "nx_3102/active.txt".into(),
+                "nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png".into(),
+                "nx_3102/CuteHornet/atlas0.png".into(),
+                "nx_3078/CustomizerT2D.dll".into(),
+            ],
+            path: mod_dir.to_string_lossy().into_owned(),
+            components: vec![
+                ModComponent {
+                    id: "nx_3102".into(),
+                    name: "CuteHornet".into(),
+                    category: "Skins".into(),
+                    files: vec![
+                        "nx_3102/active.txt".into(),
+                        "nx_3102/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png".into(),
+                        "nx_3102/CuteHornet/atlas0.png".into(),
+                    ],
+                    is_active: true,
+                    source_subdir: Some("nx_3102".into()),
+                    nexus_file_id: Some(3102),
+                    nexus_category: Some("MAIN".into()),
+                    ..Default::default()
+                },
+                ModComponent {
+                    id: "nx_3078".into(),
+                    name: "CustomizerT2D".into(),
+                    category: "Mods".into(),
+                    files: vec!["nx_3078/CustomizerT2D.dll".into()],
+                    is_active: true,
+                    source_subdir: Some("nx_3078".into()),
+                    nexus_file_id: Some(3078),
+                    nexus_category: Some("MAIN".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let res = ModInstaller::activate_mod(&profile, &catalog, "Mods", mod_name).unwrap();
+        assert_eq!(res.files_affected, 4);
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/active.txt")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/Texture2D/sactx-1-2048x2048-BC7-Hornet-5bdf1644.png")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("Hollow Knight Silksong_Data/Mods/Customizer/CuteHornet/atlas0.png")
+            .is_file());
+        assert!(game_dir
+            .path()
+            .join("BepInEx/plugins/Cute Hornet (and CustomizerT2D)/CustomizerT2D.dll")
+            .is_file());
     }
 
     #[test]

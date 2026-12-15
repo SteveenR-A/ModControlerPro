@@ -42,7 +42,8 @@ impl ModControlerApp {
             return div().into_any_element();
         };
 
-        for img_path in &item.preview_images {
+        const MAX_INSPECTOR_GALLERY_PREVIEWS: usize = 18;
+        for img_path in item.preview_images.iter().take(MAX_INSPECTOR_GALLERY_PREVIEWS) {
             self.ensure_image_loaded(img_path, item.preview_revision, cx);
         }
         for c in &item.components {
@@ -381,7 +382,7 @@ impl ModControlerApp {
                                         .flex()
                                         .flex_wrap()
                                         .gap_1p5()
-                                        .children(item.preview_images.iter().enumerate().map(|(idx, img_path)| {
+                                        .children(item.preview_images.iter().take(18).enumerate().map(|(idx, img_path)| {
                                             let is_current =
                                                 item.preview_image.as_deref() == Some(img_path.as_str());
                                             let cat_g = cat.clone();
